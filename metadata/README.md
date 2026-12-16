@@ -34,7 +34,7 @@ NewGbbq 校验、复制并按时间排序事件。GetEquity 按北京时间确�
 
 GetXRXDs、GetXRXDMap、GetFactors、QFQ、HFQ 基于已有事件计算；查询结果不暴露可修改的内部记录。QFQ/HFQ 输入为 protocol.Klines（协议整数手口径），量额不复权。统一 Client 的股数结果先通过 KlineResp.Klines 转换。
 
-SDK 的 [lib/gbbq](https://github.com/injoyai/tdx/tree/v2.0.5-beta.1/lib/gbbq) 负责原始文件下载、解密和解析。文件原始单位未独立核实，不自动转换为网络股本模型。
+SDK 的 [lib/gbbq](https://github.com/injoyai/tdx/tree/v2.0.5-beta.2/lib/gbbq) 负责原始文件下载、解密和解析。文件原始单位未独立核实，不自动转换为网络股本模型。
 
 ## 历史交易日历
 

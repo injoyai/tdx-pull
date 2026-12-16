@@ -6,7 +6,7 @@ require (
 	github.com/glebarez/go-sqlite v1.22.0
 	github.com/injoyai/conv v1.2.8
 	github.com/injoyai/ios/v2 v2.0.16
-	github.com/injoyai/tdx/v2 v2.0.5-beta.1
+	github.com/injoyai/tdx/v2 v2.0.5-beta.2
 	xorm.io/xorm v1.3.9
 )
 

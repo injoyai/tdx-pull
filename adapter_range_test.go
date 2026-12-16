@@ -256,6 +256,33 @@ func TestMinuteRangeMiddleware(t *testing.T) {
 	}
 }
 
+func TestMinuteRangeKeepsAuctionAboveNativeVolume(t *testing.T) {
+	amount := 500.0
+	c := &rangeClient{
+		minuteMiddlewareClient: &minuteMiddlewareClient{requests: map[string]int{}},
+		rows:                   []tdx.Kline{{Time: "2025-01-06 09:31", Open: 10, High: 10, Low: 10, Close: 10, Volume: 50, Amount: &amount}},
+	}
+	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
+	s := minuteTestService(t, Config{
+		MinuteSteps: map[protocol.MarketID][]MinuteStep{protocol.MarketSZ: {SplitAuction}},
+		Codes:       []string{code.Key()}, Pool: fixedPool[tdx.StClient]{c},
+		Minute: true, StartAt: "20250106", EndAt: "20250106",
+	})
+	u := stdUnit{name: code.Market}
+	if _, err := u.FetchMinuteResult(s, code); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.QueryMinute(code, "", "")
+	if err != nil || len(rows) != 2 {
+		t.Fatal(err, rows)
+	}
+	a, b := rows[0], rows[1]
+	if a.Time != "2025-01-06 09:30" || a.Volume != 100 || a.Amount == nil || *a.Amount != 1000 ||
+		b.Time != "2025-01-06 09:31" || b.Volume != 0 || b.Amount == nil || *b.Amount != 0 {
+		t.Fatalf("竞价量应保留，连续成交余额应归零，实际成交量 %d 和 %d", a.Volume, b.Volume)
+	}
+}
+
 func TestMinuteAuctionLayoutChange(t *testing.T) {
 	for _, mode := range []string{"backfill", "fallback", "incremental", "historical"} {
 		t.Run(mode, func(t *testing.T) {

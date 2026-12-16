@@ -13,13 +13,13 @@
 
 ## 本地安装与联调
 
-需要 Go 1.25 或更高版本及仓库读取权限。配置好 GitHub 的 Git 访问凭据后，在应用模块目录安装指定版本。
+需要 Go 1.25 或更高版本。在应用模块目录安装公开发布版。
 
 ```bash
-GOPRIVATE="github.com/injoyai/tdx-pull" go get github.com/injoyai/tdx-pull@v0.0.1
+go get github.com/injoyai/tdx-pull@v0.0.2
 ```
 
-已配置 `GOPRIVATE` 的项目可将本模块路径追加到原列表。旧应用的导入路径及数据注意事项见[迁移指南](docs/v2-migration.md)。
+旧应用的导入路径及数据注意事项见[迁移指南](docs/v2-migration.md)。
 
 需要同时调试 SDK 和同步库时，假设本地的 `tdx`、`tdx-pull` 和应用模块 `app` 在同一目录下。在三个目录的上级创建本地 Go 工作区。仅验证这两个库时可省略 `./app`。
 
@@ -124,7 +124,7 @@ err := downloader.PullYear(ctx, 2025, "sz.000001")
 
 日线拉取需要支持日线分页。分钟拉取需要支持一分钟分页，指定 `EndAt` 时也可使用一分钟区间查询。周期编号 `0` 表示五分钟线。未配置所需周期时，pull 在请求该周期前返回错误，不写入该周期的数据或完成标记。
 
-市场时区由 `info.TimeZone` 提供。国内市场和当前国内期货为 `Asia/Shanghai`，港股、香港基金及港股指数为 `Asia/Hong_Kong`，美股为 `America/New_York`。国际指数跨多个地区，`Info()` 中没有统一时区和收盘边界。显式选择国际指数代码时，须为 `protocol.MarketInternationalIndex` 配置对应代码范围的更新边界。查证来源、用法及夏令时说明见 [统一接口文档](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md)。`CloseTime` 另存当地收盘边界（`HH:MM`），不含更新延迟。pull 按下面的规则判断是否需要更新，不改变行情源时间字符串。
+市场时区由 `info.TimeZone` 提供。国内市场和当前国内期货为 `Asia/Shanghai`，港股、香港基金及港股指数为 `Asia/Hong_Kong`，美股为 `America/New_York`。国际指数跨多个地区，`Info()` 中没有统一时区和收盘边界。显式选择国际指数代码时，须为 `protocol.MarketInternationalIndex` 配置对应代码范围的更新边界。查证来源、用法及夏令时说明见 [统一接口文档](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md)。`CloseTime` 另存当地收盘边界（`HH:MM`），不含更新延迟。pull 按下面的规则判断是否需要更新，不改变行情源时间字符串。
 
 ```go
 code, err := pull.ParseCode("hk/stock.00700")
@@ -368,11 +368,13 @@ cfg.MinuteSteps = map[protocol.MarketID][]pull.MinuteStep{
 
 补线时同一证券的各交易日共用本轮配置。未启用补线时，若写入前发现查询期间追加了相关步骤，更新任务会丢弃本次结果，在 `Config.Retry` 规定的次数内重新读取配置并重拉。变更配置不会重写已入库的历史数据或重置覆盖标记。
 
+启用 `pull.SplitAuction` 后，09:25 至 09:30 开盘前的有效成交合并为 09:30 竞价。即使连续分笔不全或量价与原生分钟有差异，也会拆分。09:31 扣除竞价后的成交量、成交额最低为 0。没有有效竞价成交时仍保留零量占位。
+
 **切换集合竞价拆分配置**时，若本地已保存独立竞价，新批次只带同日连续交易首分钟，合并可能重复计算成交量和金额。遇到这种冲突会报错并保留旧记录。量额均为零的竞价占位不触发冲突。请沿用原拆分配置重试，或备份后按统一口径重建受影响日期并核对总量、总额。
 
 重复回补历史日时，若 09:30 由分笔合成且本次 09:31 与本地原生记录完全一致，可以保留这对记录。整日已核验且分钟齐全时直接复用，缺少核验标记时仍须重新核对日线与分笔。原生首分钟的价格、量或金额变化时仍会报告竞价冲突。
 
-启用补线后，服务逐日处理原生分钟。按上述顺序配置时，先用 [tdx.SplitAuction](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md#竞价拆分) 拆竞价，再结合本地快照和原生记录检查缺口，按需用历史分笔补线。自定义函数的 `day.Trades()` 与两个内置步骤共用同一证券当日的一次分笔查询（可能有多页），不跨日或重试缓存。原生查询或拆竞价请求失败时返回错误。自定义函数报错时停止后续步骤，不提交该年度批次。放在补线之后的函数可检查合并结果，成交量和时间已锁定。历史日线还能发现整日缺失的日期。合并后仍保留的未核验合成日也会复核。
+启用补线后，服务逐日处理原生分钟。按上述顺序配置时，先用 [tdx.SplitAuction](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#竞价拆分) 拆竞价，再结合本地快照和原生记录检查缺口，按需用历史分笔补线。自定义函数的 `day.Trades()` 与两个内置步骤共用同一证券当日的一次分笔查询（可能有多页），不跨日或重试缓存。原生查询或拆竞价请求失败时返回错误。自定义函数报错时停止后续步骤，不提交该年度批次。放在补线之后的函数可检查合并结果，成交量和时间已锁定。历史日线还能发现整日缺失的日期。合并后仍保留的未核验合成日也会复核。
 
 交易日来自同一品种可获取的日线，成交量为零的日期不会为补线请求分笔，因此不依赖调用方一定开启日线落库或配置交易日历。通过 `GetHistoryTradeDay` 获取分笔，先核对响应和每条统一分笔的 `Date` 与请求日一致，再由 `protocol.Trades.CheckedMinutes` 校验盘中量并合成盘中 241 根。标准分笔的原始 `Time` 只含 `HH:MM`，补线按原始时分稳定排序，不做时区转换。历史分笔 CSV 通过 `TradeResp.StandardDayTrades(date)` 核对日期后逐日合成。自定义标准市场须声明兼容该钟面的交易时段和有效量价规则。补线按分笔倍率计算业务量和金额，再按分钟倍率还原分钟协议量。若无法整除，补线报错，该年不推进补线覆盖。入库按分钟倍率换回业务量，金额直接取合成结果。集合竞价标为 09:30，09:30 的成交归入 09:31，13:00 归入 13:01。当日首笔有效成交之前的空分钟四价为 0，表示尚无已知价格。此后的空分钟沿用上一根收盘价。两种空分钟的成交量和成交额均为零。15:05–15:30 的分笔保留在原始分笔和分笔 CSV 中。盘中分笔合计须与日线成交量相符，比较采用日线协议 float32 手数精度，分钟记录保留实际股数。只有加上盘后量才能对上日线时，保留缺口并报告该日。
 
@@ -408,7 +410,7 @@ cfg.MinuteSteps = map[protocol.MarketID][]pull.MinuteStep{
 
 ### 执行与资源释放
 
-同一个 `Service.Update` 中，港股、港股指数、美股和期货共享 `ExClient.GetInstruments()` 返回的可读品种列表，再各自过滤市场代码。SDK 负责协议分页和[报告总数与实读数的尾部核验](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md#扩展品种发现)。成功的空列表也仅缓存到本轮结束，失败不缓存。下一轮更新重新查询，不跨 Service 或连接池共享。同一轮并发发现共用在途结果，等待可响应本轮 context 取消；发现失败后后续调用可重试。状态锁不覆盖连接池等待或协议请求；独立查询捕获自己的 context，其迟到结果不会发布到后来的更新轮次。在 `Update` 之外调用 `Service.GetInstruments()` 时重新查询；返回切片可修改，不影响其他市场的快照。同一个 Service 的并发 `Update` 调用顺序执行，仍按市场完成标记去重。
+同一个 `Service.Update` 中，港股、港股指数、美股和期货共享 `ExClient.GetInstruments()` 返回的可读品种列表，再各自过滤市场代码。SDK 负责协议分页和[报告总数与实读数的尾部核验](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#扩展品种发现)。成功的空列表也仅缓存到本轮结束，失败不缓存。下一轮更新重新查询，不跨 Service 或连接池共享。同一轮并发发现共用在途结果，等待可响应本轮 context 取消；发现失败后后续调用可重试。状态锁不覆盖连接池等待或协议请求；独立查询捕获自己的 context，其迟到结果不会发布到后来的更新轮次。在 `Update` 之外调用 `Service.GetInstruments()` 时重新查询；返回切片可修改，不影响其他市场的快照。同一个 Service 的并发 `Update` 调用顺序执行，仍按市场完成标记去重。
 
 `Update(must ...bool)` 同步执行一次拉取，等待所有已调度任务结束后返回；不再接受 `context.Context`。
 超时、连接中断等瞬时错误，以及日线尾记录、分钟范围快照或分钟中间件版本冲突，按 `Retry` 配置重试。自定义错误可实现 `Temporary() bool` 并返回 true。配置、数据校验等其他错误直接返回。退避初始为 RetryDelay，默认五秒，倍增至最多三十秒；等待可取消。耗尽后返回错误，该市场不会标记完成。
@@ -490,7 +492,7 @@ m5Aligned, err := pull.MinuteToSessions(instrument, ms, 5, []pull.TradingSession
 
 ### 复用 7727 日线和分钟 K 线
 
-单个扩展品类可用 `protocol.NewMarket` 创建。多个品类共用简称时，在启动时通过 `protocol.Register(markets...)` 一次注册，见[共享路由示例](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md#多个品类共用一条路由)。下面的市场号、代码规则和倍率用于演示，接入时填入已确认的市场参数。
+单个扩展品类可用 `protocol.NewMarket` 创建。多个品类共用简称时，在启动时通过 `protocol.Register(markets...)` 一次注册，见[共享路由示例](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#多个品类共用一条路由)。下面的市场号、代码规则和倍率用于演示，接入时填入已确认的市场参数。
 
 ```go
 m, err := protocol.NewMarket(protocol.MarketDef{
@@ -526,7 +528,7 @@ return s.UpdateContext(ctx)
 
 每个市场默认使用对象声明的时区、收盘时间和 [pull 默认延迟](#收盘后更新)。`Config.Schedules` 的键必须与实际拉取任务的 `Unit.Name()` 完全一致。深圳股票使用 `sz`，传 `sz/stock` 会在构造时返回错误。港股基金有独立路由，使用 `hk/fund`。跨时区市场可省略默认调度，由应用提供覆盖项。
 
-`CodePattern` 匹配完整代码，代码保留大小写且最多 9 字节。量或额倍率为 0 时该字段不可用。也可用 `AmountScale` 同时声明日线和分钟线的成交额倍率。同一源日期内的分钟记录可能跨午夜时，设置 `MarketDef.MinuteClockWrap=true`。更复杂的路由和数据规则见 [统一 Client](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md#注册行情市场)。
+`CodePattern` 匹配完整代码，代码保留大小写且最多 9 字节。量或额倍率为 0 时该字段不可用。也可用 `AmountScale` 同时声明日线和分钟线的成交额倍率。同一源日期内的分钟记录可能跨午夜时，设置 `MarketDef.MinuteClockWrap=true`。更复杂的路由和数据规则见 [统一 Client](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#注册行情市场)。
 
 市场定义绑定数据集的历史行情和覆盖记录。SQLite 每条路由只接受一个绑定。首次绑定写入失败可重试，已有绑定须与当前定义指纹一致。[定义标识](docs/v2-migration.md#自定义市场的数据绑定)按匹配顺序记录各对象的代码模式、量价配置和跨午夜规则。参与行情时间换算的时区由市场统一声明。
 
