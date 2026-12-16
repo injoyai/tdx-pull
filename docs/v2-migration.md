@@ -1,0 +1,126 @@
+# 从 tdx SDK 迁移到 tdx-pull
+
+本地仓库的模块路径为 `github.com/injoyai/tdx-pull`，根包名为 `pull`。当前尚未发布，请先按[本地安装与联调](../README.md#本地安装与联调)把应用和两个库加入同一个工作区。
+
+## 更新导入路径
+
+从 SDK 拆分前的版本迁移时，替换下列导入。应用代码、测试、存储实现及生成器输入中指向同一数据类型的引用需要一起更新。旧包和新包具有不同的 Go 包路径，即使结构相同，具名类型也可能无法互相赋值。
+
+| 原路径，相对 `github.com/injoyai/tdx/v2/` | 当前导入 |
+| --- | --- |
+| `extend/pull` | `pull "github.com/injoyai/tdx-pull"` |
+| `extend/model` | `"github.com/injoyai/tdx-pull/model"` |
+| `extend/export` | `"github.com/injoyai/tdx-pull/export"` |
+| `extend/metadata` | `"github.com/injoyai/tdx-pull/metadata"` |
+| `extend/metadata/httpclient` | `"github.com/injoyai/tdx-pull/metadata/httpclient"` |
+| `extend/httpserver` | `"github.com/injoyai/tdx-pull/httpserver"` |
+| `extend/storage` | `"github.com/injoyai/tdx-pull/storage"` |
+| `extend/storage/sqlite` | `"github.com/injoyai/tdx-pull/storage/sqlite"` |
+| `extend/storage/storagetest` | `"github.com/injoyai/tdx-pull/storage/storagetest"` |
+
+`tdx.Client`、连接池、`protocol` 及市场注册仍从 SDK 导入。`extend/local`、`extend/spider` 和 `lib/gbbq` 也留在 SDK。旧路径没有兼容转发。
+
+如果同时升级至拆分后的 SDK，请移除对 `lib/zip` 的导入。`gbbq.Download` 和 `gbbq.DownloadAndDecode` 在包内解压文件。`tdx.DialClientFunc` 可替换为 `func() (tdx.Client, error)`。`protocol.I64Sqrt` 和 `protocol.FloatUnit` 已移除，数值展示仍可用 `protocol.FloatUnitString`。
+
+仅变更模块路径时，现有 SQLite 文件、元数据快照、CSV 布局和 HTTP 路由沿用原有格式。请检查应用的数据目录。切换工作目录后，相同的相对路径可能指向另一份数据。确认新旧程序指向同一预期数据集后，再启用更新任务。
+
+## 连接池与更新
+
+标准行情使用 `tdx.ClientPool[tdx.StClient]`，扩展行情使用 `tdx.ClientPool[tdx.ExClient]`。池的类型参数取决于工厂函数声明的返回类型。使用以下签名即可传入 `pull.Config.Pool` 和 `ExPool`。
+
+```go
+st, err := tdx.NewPool(func() (tdx.StClient, error) {
+    return tdx.DialDefault()
+}, 1)
+if err != nil { return err }
+defer st.Close()
+
+ex, err := tdx.NewPool(func() (tdx.ExClient, error) {
+    return tdx.DialExDefault()
+}, 1)
+if err != nil { return err }
+defer ex.Close()
+```
+
+仅创建实际需要的连接池。`DoContext` 在回调结束后归还原连接，回调不能关闭或保留借来的请求视图。服务结束后由应用关闭存储和连接池。详见 [SDK 连接池与取消](https://github.com/injoyai/tdx/blob/9bb71dcdada4b1d470b4dc8e34b6e5b80c20cbf4/docs/unified-client.md#连接池与取消)。
+
+以下各节供同时升级早期 SDK 的应用核对。已使用拆分前相同接口和数据格式的应用可以跳过。
+
+| 旧入口 | 当前做法 |
+| --- | --- |
+| `extend.PullKline`、`Config.Dir` | 使用 `pull.New`，通过 `Config.Store` 传入 `storage.BarStore`。SQLite 可用 `sqlite.NewPull(dir, maxCachedEngines)` |
+| `Types` | 以 `Day`、`Minute` 指定周期。日期采用 `YYYYMMDD`，仅回补分钟时可同时给出 `StartAt` 和 `EndAt` |
+| `DayKlines`、`MinKlines` | 用 `s.ParseCode` 取得 `model.Code`，再调用 `s.QueryDay` 或 `s.QueryMinute` |
+| `Config.CodeCache` | 通过 `ListCodes(ctx)` 提供标准行情证券列表。显式指定 `Codes` 时跳过发现 |
+| `Config.Tracker`、`Config.Workday` | `BarStore.LoadUpdate/SaveUpdate` 保存每个市场的更新窗口。调度通过 `Config.Schedules` 按路由键设置 |
+| 自动调度 | 由应用决定何时调用 `s.UpdateContext(ctx)`。单次 `Update(true)` 允许提前执行，重复检查已完成窗口请显式设置 `Recheck` |
+
+`Recheck` 仍从增量边界开始。修补更早的分钟缺口时，按[指定分钟回补区间](../README.md#指定分钟回补区间)配置日期，后端需实现 `storage.MinuteRangeStore`。第三方任务实现 `ResultUnit` 后，更新会调用结果方法，包装器应同步覆写。计数及事件触发条件见[公开契约](public-contracts.md#更新与事件)。
+
+## 元数据、查询与存储
+
+- 通过 `Service.FetchCodes`、`FetchGbbq`、`FetchWorkdays` 获取校验后的快照。创建服务只需标准行情池。成功后由应用决定是否持久化、何时发布。代码、股本、日历内存查询分别使用 `metadata.NewCodes`、`NewGbbq` 和 `NewWorkday`。
+- `model` 提供 `Code`、`KlineDay`、`KlineMinute` 等共享类型。价格和金额保留原币种，成交量使用 SDK 统一单位。`Amount=nil` 表示未知，非空指针指向的零表示真实零。历史零值保持原值。
+- SQLite 可通过 `sqlite.New(dir)` 同时提供行情和元数据存储。代码、股本、日历分别调用 `ReplaceCodes`、`ReplaceGbbq` 和 `SaveWorkdays`。当前行情布局为 `source-time-v2`，旧 `source-time-v1` 和 Unix 时间目录需要单独迁移。请保留旧数据，参阅[文件与旧库](storage.md#文件与旧库)。
+- 自定义后端可用 [storagetest](../storage/storagetest/README.md) 在独立空数据集上运行契约测试。并发写入同一证券时，日线与分钟线的快照校验要求见[行情契约](storage.md#行情契约)。
+
+## 分钟处理与市场调度
+
+SDK 注册市场时，`pull` 按路由自动适配。删除早期实现中空导入的市场适配包。只在应用自定义拉取流程时使用 `pull.Register`。调度键使用实际路由，如 `sz` 和 `hk/fund`。时区和收盘时间用于调度，存储保留源日期和钟面时间。详见[收盘后更新](../README.md#收盘后更新)。
+
+内置市场默认未启用拆竞价或分笔补线。需要这两项处理时，在更新前按市场启用，参阅[历史分笔兜底](../README.md#历史分笔兜底股票etflof)。`GetKlineMinuteUntil` 可执行已启用的拆竞价步骤，分笔补线还要使用拉取服务中的日线和本地分钟快照。切换配置前检查历史 09:30 和 09:31 是否已拆分，旧记录不会被自动重算。
+
+## 自定义市场定义变更
+
+**自行实现 `protocol.Market` 的应用需要改代码。** 使用内置市场查询或单独调用 `protocol.NewMarket(def)` 的应用可保留原接入方式。完整示例见[多个品类共用一条路由](https://github.com/injoyai/tdx/blob/9bb71dcdada4b1d470b4dc8e34b6e5b80c20cbf4/docs/unified-client.md#多个品类共用一条路由)。
+
+1. 每个“市场 + 品类”实现一个对象。将 `Info() protocol.MarketInfo` 改为 `Info() protocol.MarketSpec`，每个对象只填一条 `Route`。同一简称下的对象共用名称、调度和版本，同一协议编号的路由声明必须完全一致。
+2. 新增 `Match(code string) bool`，将品类选择从 `Rules` 移到这里。同一路由首个对象的 `Resolve` 负责校验和规范化所有品类的代码。确定协议编号后，按注册顺序匹配规范化代码。
+3. 注册时 `Rules` 要接受仅有 `Exchange`、代码为空的 `Instrument`。查询实际代码时，品类和竞价能力须与注册时一致。移除手填的 `RouteInfo.Kinds` 或 `MarketInfo.Products`。`MarketID.Info()` 仍返回汇总的 `(MarketInfo, bool)`。
+4. 在启动时调用一次 `protocol.Register(stock, index)` 注册同一简称下的全部对象。单个对象仍可调用 `protocol.Register(m)`。同一编号下品类不能重复。`SecurityOther` 和跨编号重名的品类不生成 `前缀/品类` 键，查询时使用相应路由键。
+
+`protocol.StandardRules(kind)` 已移除。按协议布局选用 `protocol.StockRules()`、`protocol.FundRules()`、`protocol.IndexRules()` 或 `protocol.BondRules()`。扩展行情继续使用 `protocol.ExtendedRules(kind)`。内置证券的实际规则通过 `instrument.Rules()` 读取。
+
+手写 `InstrumentRules` 时，`Security` 仅声明分类。按需设置 `Finance`、`AuctionMinute`、`MinuteClockWrap` 和 `Day9VolumeScale`，见[字段说明](https://github.com/injoyai/tdx/blob/9bb71dcdada4b1d470b4dc8e34b6e5b80c20cbf4/docs/unified-client.md#配置行情规则)。原来依赖 `SecurityFuture` 推断跨午夜的自定义市场，须显式设置 `MinuteClockWrap=true`，通过 `protocol.NewMarket` 构造时也要在 `MarketDef` 中设置。
+
+### 自定义市场的数据绑定
+
+自行实现市场时，影响代码归属、量价换算或历史覆盖的改动须同步更新同组的 `MarketSpec.Version`。仅拆分对象并保留原简称、版本和有序路由定义时，定义指纹保持不变。
+
+所有 `protocol.NewMarket` 对象均按匹配顺序计入同一份市场定义，包括单个对象。定义标识包含路由及各对象的代码模式、品类、量价配置和跨午夜设置。单对象市场的标识格式有变化。自定义市场启用日内时间换算时，报文时区和市场时区共同参与绑定。仅调整调度时间不改变绑定。
+
+从仍有 `MarketInfo.PreferBareSymbol` 和 `RouteInfo.BareSymbols` 的旧版升级时，请删除这两个字段的读写。自定义市场的代码仍须带市场前缀。自行实现的市场即使旧字段均为零值，删除字段也会改变定义指纹。该项变化不影响内置市场或单独注册的 `protocol.NewMarket` 对象。
+
+定义指纹不匹配时，`pull` 在拉取前报错，保留原绑定和历史数据。请备份旧库，在新数据集中重建，或核对代码归属、量价单位和历史覆盖后显式迁移。不要只改写绑定值。
+
+## 历史分笔下载并入 pull
+
+原 `pulltrade.NewPullTrade(dir)` 对应 `pull.NewTrade(dir)`，返回 `*pull.Trade`。设置 `Pool`、`Workday` 和可选的 `CodeName`，再调用 `PullYear(ctx, year, code)` 或 `Pull(ctx, startYear, endYear, code)`。只导出现有查询结果时，可直接调用 [export](../export/README.md)。
+
+首次按年导出需要日历提供 `RangeYear`。重导已有文件还需要 `Status(time.Time) (bool, bool)` 证明目标范围有来源覆盖。`metadata.Workday` 实现了两者。覆盖或记录数检查失败时保留旧文件，详见[年度导出规则](../README.md#历史分笔下载与-csv-导出)。
+
+## HTTP 接入
+
+[行情服务](../httpserver/README.md) 通过 SDK 查询，统一返回 `code/msg/data`。代码和股本快照可通过 `httpserver.CodesHandler` 挂载到应用自己的服务，使用原始列表或映射。旧的定时刷新客户端改为 [httpclient.New](../metadata/httpclient/README.md) 加显式 `FetchCodes(ctx)` 或 `FetchGbbq(ctx)`，由应用安排更新。
+
+## 财务字段迁移
+
+`GetFinanceInfo` 返回的 `protocol.FinanceInfo` 和 HTTP `GET /finance` 的 `data` 同步移除下列旧字段。表中按同一报文位置列出新旧名称。部分旧名称误述了数据含义，依赖原含义的计算需要另找对应数据。
+
+| 移除的字段 | 新字段 | 含义与单位 |
+|---|---|---|
+| `GuoJiaGu` | `CSRCIndustryCode` | 通达信证监会行业分类数字码，保留报文原值，取消原来的万倍换算 |
+| `FaQiRenFaRenGu` | `TongQiJingLiRun` | 上年同期归母净利润，元 |
+| `FaRenGu` | `TongQiYingYeShouRu` | 上年同期营业收入，元 |
+| `ZhiGongGu` | `MeiGuShouYi` | 本期每股收益，元/股 |
+| `ChangQiFuZhai` | `ShaoShuGuDongQuanYi` | 少数股东权益，元 |
+| `ZhuYingLiRun` | `YingYeChengBen` | 营业成本，银行、保险公司为营业支出，券商可对应营业总支出，元 |
+| `BaoLiu1` | `MeiGuJingZiChan` | 股票每股净资产，元/股，仅更名，数值与精度不变 |
+
+读取旧股票快照时，`BaoLiu1` 的值可以直接映射至 `MeiGuJingZiChan`。不要再乘金额倍率或用最新股本重新计算。`BaoLiu2` 保留原名和原值。
+
+`CSRCIndustryCode` 保持 `float64`，HTTP 返回 JSON 数字。当前股票报文的 `1966` 对应行业分类 `J66`，旧版会输出 `GuoJiaGu=19660000`。请移除依赖该字段计算国家持股数的逻辑。历史报文的字段含义和行业分类版本需单独核实，不能直接把旧值除以一万当作行业代码。
+
+财务金额按千元转元，每股指标直接读取。股本仍按万股转股，股东户数直接读取。旧快照不会自动迁移。涉及单位或含义变化的字段请用原始报文重新解码，或重新查询最新快照。历史快照须保留原报告期，不能只改列名或用最新值回填。
+
+批量查询时请排除可转债。可转债响应无法按 `FinanceInfo` 解释，`GetFinanceInfo` 和 `protocol.MFinance.Decode` 会返回错误，HTTP `GET /finance` 对该请求返回 400。已保存的转债快照不能作为公司财报使用。

@@ -1,0 +1,12 @@
+/output/
+/dump/
+/data/
+/docs/superpowers
+.codegraph
+.vscode
+.idea
+*.exe
+.*
+/go.work
+/go.work.sum
+!.gitignore
