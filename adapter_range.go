@@ -2,7 +2,6 @@ package pull
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/injoyai/tdx-pull/model"
@@ -10,24 +9,41 @@ import (
 	"github.com/injoyai/tdx/v2/protocol"
 )
 
-func minuteTrades(c tdx.CommonClient, code, date string, loc *time.Location) (*tdx.TradeResp, error) {
-	if date == time.Now().In(loc).Format("20060102") {
-		return c.GetTradeAll(code)
-	}
-	return c.GetHistoryTradeDay(date, code)
+func loadMinuteTrades[T tdx.CommonClient](s *Service, pool tdx.ClientPool[T], i protocol.Instrument, rules protocol.InstrumentRules, date string) (*tdx.TradeResp, error) {
+	var resp *tdx.TradeResp
+	err := pool.DoContext(s.Context(), func(c T) error {
+		var err error
+		loc := rules.MinuteLocation(protocol.Location())
+		expected := date
+		if date == time.Now().In(loc).Format("20060102") {
+			expected = ""
+			resp, err = c.GetTradeAll(i.QueryCode())
+		} else {
+			resp, err = c.GetHistoryTradeDay(date, i.QueryCode())
+		}
+		if err != nil {
+			return err
+		}
+		if resp == nil || resp.Date != expected || (expected == "" && date != time.Now().In(loc).Format("20060102")) {
+			return fmt.Errorf("分笔响应与请求交易日 %s 不符", date)
+		}
+		for j, tr := range resp.List {
+			if tr.Date != expected {
+				return fmt.Errorf("第 %d 条分笔与请求交易日 %s 不符", j+1, date)
+			}
+		}
+		return nil
+	})
+	return resp, err
 }
 
 // 两种查询均取原生分钟，裁剪后再逐日执行中间件，避免触发区间外分笔请求。
-func fetchMinuteRange[T tdx.CommonClient](s *Service, pool tdx.ClientPool[T], i protocol.Instrument, rules protocol.InstrumentRules, fallback *minuteFallback) ([]*model.KlineMinute, error) {
+func fetchMinuteRange[T tdx.CommonClient](s *Service, pool tdx.ClientPool[T], i protocol.Instrument, rules protocol.InstrumentRules, plan minutePlan, fallback *minuteFallback) ([]*model.KlineMinute, error) {
 	query := i.QueryCode()
 	from := s.start.Format(protocol.TimeLayout)
 	before := s.end.AddDate(0, 0, 1).Format(protocol.TimeLayout)
-	auction, err := rules.Auction(i.Exchange)
-	if err != nil {
-		return nil, err
-	}
-	var out []*model.KlineMinute
-	err = pool.DoContext(s.Context(), func(c T) error {
+	var bars []tdx.Kline
+	err := pool.DoContext(s.Context(), func(c T) error {
 		var resp *tdx.KlineResp
 		var err error
 		if rules.Kline(protocol.TypeKlineMinute, protocol.KlineRange).Supported {
@@ -42,50 +58,21 @@ func fetchMinuteRange[T tdx.CommonClient](s *Service, pool tdx.ClientPool[T], i 
 		if resp == nil {
 			return fmt.Errorf("pull: %s 分钟区间响应为空", query)
 		}
-		for rest := resp.List; len(rest) > 0; {
+		for _, k := range resp.List {
 			if err := s.Context().Err(); err != nil {
 				return err
 			}
-			date, _, _ := strings.Cut(rest[0].Time, " ")
-			day := tdx.MinuteDay{Instrument: i, Rules: &rules, Date: date, LoadTrades: func() (*tdx.TradeResp, error) {
-				return minuteTrades(c, query, strings.ReplaceAll(date, "-", ""), rules.MinuteLocation(protocol.Location()))
-			}}
-			for len(rest) > 0 {
-				k := &rest[0]
-				if err := model.ValidateSourceTime(k.Time, protocol.TimeLayout); err != nil {
-					return err
-				}
-				if k.Time[:10] != date {
-					break
-				}
-				rest = rest[1:]
-				if k.Time < from || k.Time >= before {
-					continue
-				}
-				row := minuteRow(*k)
-				if auction.Start(k.Time) != k.Time {
-					day.First = k
-				}
-				if fallback != nil || len(rules.MinuteMiddlewares) == 0 {
-					out = append(out, row)
-				} else {
-					day.Bars = append(day.Bars, protocol.MinuteBar(*row))
-				}
+			if err := model.ValidateSourceTime(k.Time, protocol.TimeLayout); err != nil {
+				return err
 			}
-			if fallback != nil && day.First != nil {
-				// 分笔补线与拆竞价共用一次交易日查询，延后到 fill 执行。
-				fallback.first[date] = *day.First
-			}
-			if len(day.Bars) > 0 {
-				if err := day.Run(nil); err != nil {
-					return err
-				}
-				for j := range day.Bars {
-					out = append(out, (*model.KlineMinute)(&day.Bars[j]))
-				}
+			if k.Time >= from && k.Time < before {
+				bars = append(bars, k)
 			}
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return minuteRows(s, pool, i, rules, plan, bars, fallback)
 }

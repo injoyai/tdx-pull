@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +30,7 @@ var fallbackMinutes = func() []string {
 // minuteFallback 为声明了分笔补线的品种提供按日查询和待拆分的原生首分钟。
 type minuteFallback struct {
 	rules  *protocol.InstrumentRules
+	steps  []MinuteStep
 	days   func(from time.Time) ([]tdx.Kline, error)
 	trades func(day time.Time) (*tdx.TradeResp, error)
 	first  map[string]tdx.Kline
@@ -58,7 +60,7 @@ func (f *minuteFallback) fill(code model.Code, fromValue, endValue string,
 		}
 	}
 	route, _ := i.Exchange.Route()
-	if !rules.MinuteMiddlewares.Has(protocol.TradeFallback) || !route.Session.AuctionMinute() ||
+	if !slices.Contains(f.steps, MinuteStep(TradeFallback)) || !rules.SupportsAuction(route.Session) ||
 		!rules.Trade.Fields.Price || !rules.Trade.Fields.Volume || rules.Trade.VolumeScale <= 0 ||
 		!rules.DayFields.Volume || rules.Day.VolumeScale <= 0 {
 		return minuteFill{}, fmt.Errorf("pull: %s 的交易时段或量价规则不支持分笔补线", code.Key())
@@ -131,40 +133,28 @@ func (f *minuteFallback) fill(code model.Code, fromValue, endValue string,
 		if err != nil {
 			return minuteFill{}, err
 		}
-		processor := tdx.MinuteDay{Instrument: i, Rules: &rules, Date: date, LoadTrades: func() (*tdx.TradeResp, error) { return f.trades(day) }}
-		processor.Bars = make([]protocol.MinuteBar, len(b.native), len(b.native)+1)
-		for j, row := range b.native {
-			processor.Bars[j] = protocol.MinuteBar(*row)
-		}
+		work := minuteWork{instrument: i, rules: rules, date: date, rows: b.native, load: func() (*tdx.TradeResp, error) { return f.trades(day) }}
 		if first, ok := f.first[date]; ok {
-			processor.First = &first
+			work.first = &first
 		}
 		var rows map[string]*model.KlineMinute
 		var fillErr error
-		err = processor.Run(func(ctx *protocol.MinuteContext, synthesize func(int64) (protocol.Klines, error)) error {
-			native := make([]*model.KlineMinute, len(ctx.Bars))
-			for j := range ctx.Bars {
-				native[j] = (*model.KlineMinute)(&ctx.Bars[j])
-			}
-			fill.extra += len(native) - len(b.native)
+		err = work.run(f.steps, func() error {
+			fill.extra += len(work.rows) - len(b.native)
 			var volume int64
-			rows, volume, fillErr = mergeMinuteDay(day, date < limitDate, b.local, native, coverage, rules, daily)
+			rows, volume, fillErr = mergeMinuteDay(day, date < limitDate, b.local, work.rows, coverage, rules, daily)
 			if fillErr == nil && volume > 0 {
-				var synthetic protocol.Klines
-				synthetic, fillErr = synthesize(volume)
-				if fillErr == nil {
-					fillErr = mergeTradeMinutes(rows, syntheticMinutes(synthetic, rules))
-				}
+				fillErr = work.supplement(rows, volume)
 			}
 			if fillErr != nil {
 				return fillErr
 			}
-			// 后续中间件按时间顺序处理已合并的分钟。
-			ctx.Bars = make([]protocol.MinuteBar, 0, len(rows))
+			// 后续回调只处理已合并、已核验的有序副本。
+			work.rows = make([]*model.KlineMinute, 0, len(rows))
 			for _, row := range rows {
-				ctx.Bars = append(ctx.Bars, protocol.MinuteBar(*row))
+				work.rows = append(work.rows, row)
 			}
-			sort.Slice(ctx.Bars, func(i, j int) bool { return ctx.Bars[i].Time < ctx.Bars[j].Time })
+			sort.Slice(work.rows, func(i, j int) bool { return work.rows[i].Time < work.rows[j].Time })
 			return nil
 		})
 		if err != nil {
@@ -185,12 +175,31 @@ func (f *minuteFallback) fill(code model.Code, fromValue, endValue string,
 		if date == limitDate && hasMinuteDay(rows, day, false) {
 			fill.through = endValue
 		}
-		for j := range processor.Bars {
-			fill.rows = append(fill.rows, (*model.KlineMinute)(&processor.Bars[j]))
-		}
+		fill.rows = append(fill.rows, work.rows...)
 	}
 	sort.Slice(fill.rows, func(i, j int) bool { return fill.rows[i].Time < fill.rows[j].Time })
 	return fill, errors.Join(failures...)
+}
+
+func (w *minuteWork) supplement(rows map[string]*model.KlineMinute, volume int64) error {
+	resp, err := w.load()
+	if err != nil {
+		return err
+	}
+	date := strings.ReplaceAll(w.date, "-", "")
+	trades, err := resp.StandardDayTrades(date)
+	if err != nil {
+		return err
+	}
+	bars, err := trades.CheckedMinutes(date, volume, w.rules)
+	if err != nil {
+		return err
+	}
+	synthetic, err := syntheticMinutes(bars, w.rules)
+	if err != nil {
+		return err
+	}
+	return mergeTradeMinutes(rows, synthetic)
 }
 
 func mergeMinuteDay(day time.Time, historical bool, local, native []*model.KlineMinute, coverage *model.MinuteCoverage,
@@ -333,15 +342,20 @@ func mergeTradeMinutes(rows map[string]*model.KlineMinute, trades []*model.Kline
 	return nil
 }
 
-func syntheticMinutes(ks protocol.Klines, rules protocol.InstrumentRules) []*model.KlineMinute {
+// CheckedMinutes 返回分钟协议量，成交额已按实际分笔业务量计算。
+func syntheticMinutes(ks protocol.Klines, rules protocol.InstrumentRules) ([]*model.KlineMinute, error) {
 	out := make([]*model.KlineMinute, 0, len(ks))
 	for _, k := range ks {
-		volume, amount := tradeBarValues(k, rules.Trade)
+		volume, err := rules.Minute.ToStorageVolume(k.Volume)
+		if err != nil {
+			return nil, err
+		}
+		amount := k.Amount
 		out = append(out, &model.KlineMinute{
 			Time: k.Time.Format(protocol.TimeLayout), Open: k.Open, High: k.High,
 			Low: k.Low, Close: k.Close, Volume: volume,
 			Amount: &amount, Source: model.MinuteSourceTrade,
 		})
 	}
-	return out
+	return out, nil
 }

@@ -1,6 +1,6 @@
 # 从 tdx SDK 迁移到 tdx-pull
 
-本地仓库的模块路径为 `github.com/injoyai/tdx-pull`，根包名为 `pull`。当前尚未发布，请先按[本地安装与联调](../README.md#本地安装与联调)把应用和两个库加入同一个工作区。
+模块路径为 `github.com/injoyai/tdx-pull`，根包名为 `pull`。按[本地安装与联调](../README.md#本地安装与联调)安装 `v0.0.1`，或通过 Go 工作区联调本地源码。
 
 ## 更新导入路径
 
@@ -24,6 +24,14 @@
 
 仅变更模块路径时，现有 SQLite 文件、元数据快照、CSV 布局和 HTTP 路由沿用原有格式。请检查应用的数据目录。切换工作目录后，相同的相对路径可能指向另一份数据。确认新旧程序指向同一预期数据集后，再启用更新任务。
 
+## 升级至 tdx v2.0.5-beta.1
+
+- 直接引用连接类型时，把 `github.com/injoyai/ios` 和 `github.com/injoyai/ios/client` 分别改为 `github.com/injoyai/ios/v2` 和 `github.com/injoyai/ios/v2/client`。仅使用 `tdx.With*` 的调用方式保持不变。默认重试仍为三次。
+- SDK 已移除分钟中间件。原来调用 `id.Use(protocol.SplitAuction, protocol.TradeFallback)` 的应用，改为对每个需要的服务调用 `s.UseMinute(id, pull.SplitAuction, pull.TradeFallback)` 并检查错误，也可以在构造服务时配置 [MinuteSteps](../README.md#历史分笔兜底股票etflof)。请在首次更新前完成配置。单独调用 SDK 的 K 线查询只返回原生分钟。
+- 从自定义市场的 `InstrumentRules` 移除 `MinuteMiddlewares`。将 `protocol.MinuteFunc`、`protocol.MinuteContext` 和 `protocol.MinuteTrade` 改为 `pull` 包中的同名类型。回调的 `Bars` 为 `[]model.KlineMinute`。将原市场自带的函数放在对应服务的步骤列表中，保留原执行顺序。
+- 自定义市场需同时声明正确的分笔、分钟和日线数量倍率。新版 `CheckedMinutes` 要求每分钟业务量能按分钟倍率精确还原，不能整除时返回错误。金额已按分笔业务量计算。详见 [SDK 的分钟合成规则](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md#标准分笔时间与分钟合成)。
+- **HTTP K 线响应有不兼容变更。** `data` 直接使用新版 `tdx.KlineResp`。`Category` 改为业务周期，日线为 9，一分钟为 7。区间结算价从 `RangeExtended.SettlementPrice` 改读 `Extended.Price`。单页不再返回 `Skipped`，需要完整日线历史时使用 `/kline/day/all`。
+
 ## 连接池与更新
 
 标准行情使用 `tdx.ClientPool[tdx.StClient]`，扩展行情使用 `tdx.ClientPool[tdx.ExClient]`。池的类型参数取决于工厂函数声明的返回类型。使用以下签名即可传入 `pull.Config.Pool` 和 `ExPool`。
@@ -42,7 +50,7 @@ if err != nil { return err }
 defer ex.Close()
 ```
 
-仅创建实际需要的连接池。`DoContext` 在回调结束后归还原连接，回调不能关闭或保留借来的请求视图。服务结束后由应用关闭存储和连接池。详见 [SDK 连接池与取消](https://github.com/injoyai/tdx/blob/9bb71dcdada4b1d470b4dc8e34b6e5b80c20cbf4/docs/unified-client.md#连接池与取消)。
+仅创建实际需要的连接池。`DoContext` 在回调结束后归还原连接，回调不能关闭或保留借来的请求视图。服务结束后由应用关闭存储和连接池。详见 [SDK 连接池与取消](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md#连接池与取消)。
 
 以下各节供同时升级早期 SDK 的应用核对。已使用拆分前相同接口和数据格式的应用可以跳过。
 
@@ -72,7 +80,7 @@ SDK 注册市场时，`pull` 按路由自动适配。删除早期实现中空导
 
 ## 自定义市场定义变更
 
-**自行实现 `protocol.Market` 的应用需要改代码。** 使用内置市场查询或单独调用 `protocol.NewMarket(def)` 的应用可保留原接入方式。完整示例见[多个品类共用一条路由](https://github.com/injoyai/tdx/blob/9bb71dcdada4b1d470b4dc8e34b6e5b80c20cbf4/docs/unified-client.md#多个品类共用一条路由)。
+**自行实现 `protocol.Market` 的应用需要改代码。** 使用内置市场查询或单独调用 `protocol.NewMarket(def)` 的应用可保留原接入方式。完整示例见[多个品类共用一条路由](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md#多个品类共用一条路由)。
 
 1. 每个“市场 + 品类”实现一个对象。将 `Info() protocol.MarketInfo` 改为 `Info() protocol.MarketSpec`，每个对象只填一条 `Route`。同一简称下的对象共用名称、调度和版本，同一协议编号的路由声明必须完全一致。
 2. 新增 `Match(code string) bool`，将品类选择从 `Rules` 移到这里。同一路由首个对象的 `Resolve` 负责校验和规范化所有品类的代码。确定协议编号后，按注册顺序匹配规范化代码。
@@ -81,7 +89,7 @@ SDK 注册市场时，`pull` 按路由自动适配。删除早期实现中空导
 
 `protocol.StandardRules(kind)` 已移除。按协议布局选用 `protocol.StockRules()`、`protocol.FundRules()`、`protocol.IndexRules()` 或 `protocol.BondRules()`。扩展行情继续使用 `protocol.ExtendedRules(kind)`。内置证券的实际规则通过 `instrument.Rules()` 读取。
 
-手写 `InstrumentRules` 时，`Security` 仅声明分类。按需设置 `Finance`、`AuctionMinute`、`MinuteClockWrap` 和 `Day9VolumeScale`，见[字段说明](https://github.com/injoyai/tdx/blob/9bb71dcdada4b1d470b4dc8e34b6e5b80c20cbf4/docs/unified-client.md#配置行情规则)。原来依赖 `SecurityFuture` 推断跨午夜的自定义市场，须显式设置 `MinuteClockWrap=true`，通过 `protocol.NewMarket` 构造时也要在 `MarketDef` 中设置。
+手写 `InstrumentRules` 时，`Security` 仅声明分类。按需设置 `Finance`、`AuctionMinute`、`MinuteClockWrap` 和 `Day9VolumeScale`，见[字段说明](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md#配置行情规则)。原来依赖 `SecurityFuture` 推断跨午夜的自定义市场，须显式设置 `MinuteClockWrap=true`，通过 `protocol.NewMarket` 构造时也要在 `MarketDef` 中设置。
 
 ### 自定义市场的数据绑定
 

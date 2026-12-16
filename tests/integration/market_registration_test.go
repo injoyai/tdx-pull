@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/injoyai/ios"
+	"github.com/injoyai/ios/v2"
 	pull "github.com/injoyai/tdx-pull"
 	"github.com/injoyai/tdx-pull/model"
 	"github.com/injoyai/tdx-pull/storage/sqlite"

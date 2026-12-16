@@ -25,16 +25,8 @@ type minuteTarget struct {
 	previous   []*model.KlineMinute
 }
 
-// pullMinutesResult 对所有缺失年份共用一次从新到旧的扫描，扫描成功后再按年提交。
-// 完成指已读完服务器可提供的区间，不保证服务器保留了上市以来的全部历史。
-func pullMinutesResult(s *Service, code model.Code, now time.Time,
-	fetch func(string) ([]*model.KlineMinute, error), supplement *minuteFallback) (FetchResult, error) {
-	return pullMinuteBatch(s, code, now, func(from string, _ map[string]struct{}) ([]*model.KlineMinute, error) {
-		return fetch(from)
-	}, supplement)
-}
-
-func pullMinuteBatch(s *Service, code model.Code, now time.Time,
+// pullMinuteBatch 对所有待补年份共用一次扫描，按年提交。
+func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan,
 	fetch func(string, map[string]struct{}) ([]*model.KlineMinute, error), supplement *minuteFallback) (result FetchResult, err error) {
 	result = FetchResult{Known: true}
 	start := s.Start()
@@ -294,21 +286,13 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time,
 		}
 		return result, errors.Join(failures...)
 	}
-	// 普通拉取由 Client 自行读取中间件。若查询期间切换了规则，不能用另一份竞价起点提交。
-	current, ok := i.Rules()
-	if !ok {
-		return result, fmt.Errorf("pull: %s 缺少品种规则", code.Key())
-	}
-	if current.MinuteRevision != rules.MinuteRevision {
+	// 补线使用整轮快照。普通查询中途追加步骤时，丢弃旧批次后重新选择路径。
+	if s.minutePlan(i, rules).revision != plan.revision {
 		return result, fmt.Errorf("pull: %s %w", code.Key(), errMinuteRulesChanged)
 	}
-	auction, err := rules.Auction(i.Exchange)
-	if err != nil {
-		return result, err
-	}
 	for _, target := range targets {
-		// 分页检查原生时间，写入时须保留同一根分钟拆出的全部记录。
-		from := auction.Start(target.from)
+		// 续跑快照已包含同一根首分钟可能拆出的竞价。
+		from := target.from
 		var out []*model.KlineMinute
 		for _, k := range byYear[target.year] {
 			if k.Time >= from {

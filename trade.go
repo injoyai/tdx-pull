@@ -307,7 +307,7 @@ func (p *Trade) coversYear(year int, now time.Time) bool {
 	return true
 }
 
-// Trades.Klines 保留原始分笔量，金额按每手百股计算。补线和 CSV 按同一分笔规则转换。
+// Trades.Klines 保留原始分笔量，金额按每手百股计算。仅 CSV 使用此换算，补线由 CheckedMinutes 计算金额。
 func tradeBarValues(k *protocol.Kline, rule protocol.TickRule) (volume int64, amount float64) {
 	if rule.Fields.Volume {
 		volume = k.Volume * rule.VolumeScale

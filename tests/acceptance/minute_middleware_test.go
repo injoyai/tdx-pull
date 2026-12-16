@@ -18,9 +18,12 @@ type minuteMarket struct{ snapshotMarket }
 var rejectedMinute = errors.New("拒绝本次分钟修订")
 
 func (minuteMarket) Rules(protocol.Instrument) (protocol.InstrumentRules, error) {
-	rules := protocol.StockRules()
-	rules.MinuteMiddlewares = []protocol.MinuteMiddleware{
-		protocol.MinuteFunc(func(c *protocol.MinuteContext) error {
+	return protocol.StockRules(), nil
+}
+
+func minuteSteps() []pull.MinuteStep {
+	return []pull.MinuteStep{
+		pull.MinuteFunc(func(c *pull.MinuteContext) error {
 			if len(c.Bars) == 1 && c.Bars[0].Time == c.Date+" 09:31" {
 				trades, err := c.Trades()
 				if err != nil {
@@ -35,14 +38,14 @@ func (minuteMarket) Rules(protocol.Instrument) (protocol.InstrumentRules, error)
 			}
 			return nil
 		}),
-		protocol.MinuteFunc(func(c *protocol.MinuteContext) error {
+		pull.MinuteFunc(func(c *pull.MinuteContext) error {
 			for j := range c.Bars {
 				c.Bars[j].High *= 2
 			}
 			return nil
 		}),
-		protocol.TradeFallback,
-		protocol.MinuteFunc(func(c *protocol.MinuteContext) error {
+		pull.TradeFallback,
+		pull.MinuteFunc(func(c *pull.MinuteContext) error {
 			if len(c.Bars) == 241 {
 				if c.Bars[240].Source != model.MinuteSourceTrade {
 					return errors.New("合成记录缺失")
@@ -55,7 +58,6 @@ func (minuteMarket) Rules(protocol.Instrument) (protocol.InstrumentRules, error)
 			return nil
 		}),
 	}
-	return rules, nil
 }
 
 type minuteSource struct {
@@ -84,7 +86,7 @@ func (s *minuteSource) GetHistoryTradeDay(date, code string) (*tdx.TradeResp, er
 	return &tdx.TradeResp{Instrument: i, Date: date, Count: 1, List: []tdx.Trade{{Date: date, Time: "09:25:00", Price: &tr.Price, Volume: int64(s.lots) * 100, Standard: tr}}}, nil
 }
 
-// 外部市场只注册规则，客户端和 pull 共用同一组函数。
+// SDK 返回原生分钟，处理步骤在 pull 落库前执行。
 func TestExternalMinuteMiddleware(t *testing.T) {
 	const id protocol.MarketID = "mfunc"
 	const query = "mfunc.123456"
@@ -109,7 +111,7 @@ func TestExternalMinuteMiddleware(t *testing.T) {
 	}
 	var stopHigh float64
 	got, err := c.GetKlineMinuteUntil(query, func(k tdx.Kline) bool { stopHigh = k.High; return true })
-	if err != nil || got.Count != 1 || got.List[0].High != 22 || stopHigh != 10 || got.List[0].Standard.High != 10 {
+	if err != nil || got.Count != 1 || got.List[0].High != 10 || stopHigh != 10 || got.List[0].Standard.High != 10 {
 		t.Fatal(got, stopHigh, err)
 	}
 	store, err := sqlite.NewPull(t.TempDir(), 1)
@@ -118,7 +120,7 @@ func TestExternalMinuteMiddleware(t *testing.T) {
 	}
 	defer store.Close()
 	src := &minuteSource{lots: 1}
-	s, err := pull.New(&pull.Config{Pool: singlePool[tdx.StClient]{src}, Store: store, Codes: []string{query}, StartAt: "20250106", Minute: true})
+	s, err := pull.New(&pull.Config{MinuteSteps: map[protocol.MarketID][]pull.MinuteStep{id: minuteSteps()}, Pool: singlePool[tdx.StClient]{src}, Store: store, Codes: []string{query}, StartAt: "20250106", Minute: true})
 	if err != nil {
 		t.Fatal(err)
 	}

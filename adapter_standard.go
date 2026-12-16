@@ -2,6 +2,7 @@ package pull
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/injoyai/tdx-pull/model"
@@ -119,27 +120,23 @@ func (u *stdUnit) FetchMinuteResult(s *Service, code model.Code) (FetchResult, e
 	}
 	info, _ := i.Rules()
 	query := i.QueryCode()
-	if info.MinuteMiddlewares.Has(protocol.TradeFallback) {
+	plan := s.minutePlan(i, info)
+	if slices.Contains(plan.steps, MinuteStep(TradeFallback)) {
 		fallback = &minuteFallback{
 			rules: &info,
+			steps: plan.steps,
 			first: make(map[string]tdx.Kline),
 			days: func(from time.Time) ([]tdx.Kline, error) {
 				return dayUntil(s, pool, i, from.Format(time.DateOnly))
 			},
 			trades: func(day time.Time) (*tdx.TradeResp, error) {
-				var trades *tdx.TradeResp
-				err := pool.DoContext(s.Context(), func(c tdx.StClient) error {
-					var err error
-					trades, err = minuteTrades(c, query, day.Format("20060102"), protocol.Location())
-					return err
-				})
-				return trades, err
+				return loadMinuteTrades(s, pool, i, info, day.Format("20060102"))
 			},
 		}
 	}
-	return pullMinutesResult(s, code, time.Now(), func(from string) ([]*model.KlineMinute, error) {
+	return pullMinuteBatch(s, code, time.Now(), plan, func(from string, _ map[string]struct{}) ([]*model.KlineMinute, error) {
 		if !s.end.IsZero() {
-			return fetchMinuteRange(s, pool, i, info, fallback)
+			return fetchMinuteRange(s, pool, i, info, plan, fallback)
 		}
 		var ks []tdx.Kline
 		err := pool.DoContext(s.Context(), func(c tdx.StClient) error {
@@ -159,18 +156,7 @@ func (u *stdUnit) FetchMinuteResult(s *Service, code model.Code) (FetchResult, e
 		if err != nil {
 			return nil, err
 		}
-		auction, err := info.Auction(i.Exchange)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]*model.KlineMinute, 0, len(ks))
-		for _, k := range ks {
-			if fallback != nil && len(k.Time) == len(protocol.TimeLayout) && auction.Start(k.Time) != k.Time {
-				fallback.first[k.Time[:10]] = k
-			}
-			out = append(out, minuteRow(k))
-		}
-		return out, nil
+		return minuteRows(s, pool, i, info, plan, ks, fallback)
 	}, fallback)
 }
 

@@ -117,10 +117,11 @@ func TestBuiltinResultsAndRecheckKeepHistoricalCoverage(t *testing.T) {
 	}
 }
 
+func auctionSteps() map[protocol.MarketID][]MinuteStep {
+	return map[protocol.MarketID][]MinuteStep{protocol.MarketSH: {SplitAuction}, protocol.MarketSZ: {SplitAuction}, protocol.MarketBJ: {SplitAuction}}
+}
+
 func TestMinuteAuctionResume(t *testing.T) {
-	if !enableTestMinutes(t, protocol.SplitAuction) {
-		return
-	}
 	const auction, first = "2026-01-05 09:30", "2026-01-05 09:31"
 	pair := func(volume int64) []*model.KlineMinute {
 		amount := float64(volume) * 10
@@ -150,7 +151,7 @@ func TestMinuteAuctionResume(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := minuteTestService(t, Config{Codes: []string{tc.input}, StartAt: "20260101"})
+			s := minuteTestService(t, Config{MinuteSteps: auctionSteps(), Codes: []string{tc.input}, StartAt: "20260101"})
 			if err := s.SaveMinute(c, 2026, auction, pair(tc.old)); err != nil {
 				t.Fatal(err)
 			}
@@ -179,11 +180,8 @@ func TestMinuteAuctionResume(t *testing.T) {
 }
 
 func TestMinuteAuctionRollback(t *testing.T) {
-	if !enableTestMinutes(t, protocol.SplitAuction) {
-		return
-	}
 	c := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
-	s := minuteTestService(t, Config{Codes: []string{c.Key()}, StartAt: "20260101"})
+	s := minuteTestService(t, Config{MinuteSteps: auctionSteps(), Codes: []string{c.Key()}, StartAt: "20260101"})
 	const auction, first = "2026-01-05 09:30", "2026-01-05 09:31"
 	old := []*model.KlineMinute{{Time: auction, Volume: 100}, {Time: first, Volume: 200}}
 	if err := s.SaveMinute(c, 2026, auction, old); err != nil {

@@ -55,7 +55,7 @@ func run() error {
 | `WithPoolSize(n)` | 标准连接池大小 | `1` |
 | `WithExHosts(hosts...)` | 扩展行情服务器列表,为空则不启用扩展行情 | 无 |
 | `WithExPoolSize(n)` | 扩展连接池大小 | `1` |
-| `WithClientOptions(opts...)` | 通达信连接选项,如 `tdx.WithDebug()`、`tdx.WithRedial()` | 无 |
+| `WithClientOptions(opts...)` | 通达信连接选项（`github.com/injoyai/ios/v2/client.Option`），如 `tdx.WithDebug()`、`tdx.WithRedial()` | 无 |
 
 使用完成后调用 `s.Close()`，同时关闭 HTTP 服务及其标准、扩展行情连接池。初始化失败会释放已创建的连接池。启动时只创建配置的连接池，不再初始化全局代码缓存、元数据数据库或额外定时任务；报价所需的精度元数据由标准连接按需获取。
 
@@ -279,7 +279,7 @@ curl "http://localhost:8080/quote?codes=hk.00700,cff.IF2609"
 | `/code`、`/code/all` | `tdx.CodeResp`；证券代码在 `List[].Instrument.Code` |
 | `/markets` | `[]tdx.Exchange`；发现市场不表示该市场已接入统一查询 |
 | `/quote` | `[]tdx.Quote`；价格为原币种，成交量及五档量为股/张，不再包含 `VolumeUnit` |
-| `/kline/*` | `tdx.KlineResp`；价格为原币种，`Amount=null` 表示金额语义未确认 |
+| `/kline/*` | `tdx.KlineResp`，`Category` 为业务周期，日线为 9，一分钟为 7。价格为原币种，`Amount=null` 表示成交额不可用 |
 | `/minute/*` | `tdx.MinuteResp` |
 | `/trade/*` | `tdx.TradeResp`；扩展价格尺度未确认时 `Price=null` |
 
@@ -289,6 +289,8 @@ curl "http://localhost:8080/quote?codes=hk.00700,cff.IF2609"
 
 `/code` 的 `count` 必填且为 1..1000，`start` 为 uint32，表示指定交易所内的偏移。`/count`、`/code` 与原始 `/ex/count`、`/ex/instruments` 的全市场语义不同，后两者是独立的协议发现能力。
 
-`Standard`、`Extended`、`RangeExtended` 保留原始协议数据及其单位；调用方应使用统一字段，只有需要协议细节时才读取原始字段。`code/msg/data` 包装保持一致；原始记录不是成功返回的前提。
+HTTP 分钟 K 线保留原生首分钟。`/kline/range` 的扩展结算价见 `List[].Extended.Price`。`Count` 仅表示有效记录数，遇到全零日线占位时不能用它推算下一页偏移。需要完整历史可用 `/kline/day/all`。
+
+`Standard` 和 `Extended` 分别保留标准和扩展市场的协议数据。调用方优先使用统一字段。HTTP 响应沿用 `code/msg/data` 包装。
 
 已移除 `/index/*`、`/ex/markets`、`/ex/quote`、`/ex/bars`、`/ex/minute*`、`/ex/trade*`、`/ex/bars/range`，不提供重定向。指数改用 `/kline/*`，扩展品种改用带前缀代码的统一接口。

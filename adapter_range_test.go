@@ -50,7 +50,7 @@ func TestMinuteRangeTradeClock(t *testing.T) {
 			t.Fatal(err)
 		}
 		rules, _ := i.Rules()
-		rules.MinuteMiddlewares = []protocol.MinuteMiddleware{protocol.MinuteFunc(func(day *protocol.MinuteContext) error {
+		steps := []MinuteStep{MinuteFunc(func(day *MinuteContext) error {
 			ticks, err := day.Trades()
 			if err != nil {
 				return err
@@ -67,7 +67,7 @@ func TestMinuteRangeTradeClock(t *testing.T) {
 		// 北京 23:00 和次日 01:00 同属纽约 14 日，次日 14:00 才已跨过纽约午夜。
 		for _, hours := range []int{23, 25, 38} {
 			time.Sleep(time.Until(start.Add(time.Duration(hours) * time.Hour)))
-			if _, err := fetchMinuteRange(s, fixedPool[tdx.ExClient]{c}, i, rules, nil); err != nil {
+			if _, err := fetchMinuteRange(s, fixedPool[tdx.ExClient]{c}, i, rules, minutePlan{steps: steps}, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -226,21 +226,18 @@ func TestMinuteRangeSnapshot(t *testing.T) {
 func TestMinuteRangeMiddleware(t *testing.T) {
 	for _, name := range []string{"split", "fallback"} {
 		t.Run(name, func(t *testing.T) {
-			steps := []protocol.MarketMiddleware{protocol.SplitAuction}
+			steps := []MinuteStep{SplitAuction}
 			want := 2
 			if name == "fallback" {
-				steps = append(steps, protocol.TradeFallback)
+				steps = append(steps, TradeFallback)
 				want = 241
-			}
-			if !enableTestMinutes(t, steps...) {
-				return
 			}
 			a := 6700.0
 			c := &rangeClient{minuteMiddlewareClient: &minuteMiddlewareClient{requests: map[string]int{}}, rows: []tdx.Kline{
 				{Time: "2025-01-06 09:31", Open: 10, High: 12, Low: 10, Close: 11, Volume: 600, Amount: &a},
 				{Time: "2025-01-07 09:31", Volume: 600},
 			}}
-			s := minuteTestService(t, Config{Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c}, Minute: true, StartAt: "20250106", EndAt: "20250106"})
+			s := minuteTestService(t, Config{MinuteSteps: map[protocol.MarketID][]MinuteStep{protocol.MarketSZ: steps}, Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c}, Minute: true, StartAt: "20250106", EndAt: "20250106"})
 			code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 			u := stdUnit{name: code.Market}
 			result, err := u.FetchMinuteResult(s, code)
@@ -274,13 +271,9 @@ func TestMinuteAuctionLayoutChange(t *testing.T) {
 			cfg := Config{Store: minuteTestStoreAt(t, dir), Codes: []string{code.Key()}, Pool: fixedPool[tdx.StClient]{client}, Minute: true, StartAt: "20250106", EndAt: "20250106"}
 			switch {
 			case phase == "split":
-				if err := protocol.MarketSZ.Use(protocol.SplitAuction); err != nil {
-					t.Fatal(err)
-				}
+				cfg.MinuteSteps = map[protocol.MarketID][]MinuteStep{protocol.MarketSZ: {SplitAuction}}
 			case mode == "fallback":
-				if err := protocol.MarketSZ.Use(protocol.TradeFallback); err != nil {
-					t.Fatal(err)
-				}
+				cfg.MinuteSteps = map[protocol.MarketID][]MinuteStep{protocol.MarketSZ: {TradeFallback}}
 			case mode == "incremental" || mode == "historical":
 				cfg.EndAt = ""
 			}

@@ -286,7 +286,7 @@ func TestUnifiedHTTPQueries(t *testing.T) {
 		}
 	}
 	empty := httpData[tdx.KlineResp](t, mux, "/kline/day?code=hk.00700&start=0&count=1")
-	if empty.Count != 0 || len(empty.List) != 0 {
+	if empty.Count != 0 || len(empty.List) != 0 || empty.Category != protocol.TypeKlineDay {
 		t.Fatal(empty)
 	}
 	for _, code := range []string{"hk/index.HSI", "hk.HSI"} {
@@ -296,12 +296,12 @@ func TestUnifiedHTTPQueries(t *testing.T) {
 		}
 	}
 	r := httpData[tdx.KlineResp](t, mux, "/kline/range?code=hk.00700&date=20261009&date2=20261009")
-	if r.Count != 1 {
+	if r.Count != 1 || len(r.List) != 1 || r.Category != protocol.TypeKlineMinute {
 		t.Fatal(r)
 	}
 	row := r.List[0]
 	if row.Close != 10 || row.Volume != 45600 || row.Amount == nil || *row.Amount != 456000 ||
-		row.RangeExtended.Position != math.Float32bits(456000) || row.RangeExtended.Trade != 456 || row.RangeExtended.SettlementPrice != 9 {
+		row.Extended == nil || row.Extended.Position != math.Float32bits(456000) || row.Extended.Trade != 456 || row.Extended.Price != 9 {
 		t.Fatal(row)
 	}
 }

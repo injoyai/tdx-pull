@@ -158,27 +158,19 @@ func (u *exUnit) FetchMinuteResult(s *Service, code model.Code) (FetchResult, er
 		return FetchResult{Known: true}, err
 	}
 	info, _ := i.Rules()
-	return pullMinuteBatch(s, code, time.Now(), func(from string, known map[string]struct{}) ([]*model.KlineMinute, error) {
+	plan := s.minutePlan(i, info)
+	return pullMinuteBatch(s, code, time.Now(), plan, func(from string, known map[string]struct{}) ([]*model.KlineMinute, error) {
 		if !s.end.IsZero() {
 			pool, err := u.pool(s)
 			if err != nil {
 				return nil, err
 			}
-			return fetchMinuteRange(s, pool, i, info, nil)
+			return fetchMinuteRange(s, pool, i, info, plan, nil)
 		}
 		bars, err := u.bars(s, code, protocol.TypeKlineMinute, from, known)
 		if err != nil {
 			return nil, err
 		}
-		out := make([]*model.KlineMinute, 0, len(bars))
-		for _, k := range bars {
-			row := &model.KlineMinute{
-				Time: k.Time, Open: k.Open, High: k.High,
-				Low: k.Low, Close: k.Close, Volume: k.Volume,
-			}
-			row.Amount = k.Amount
-			out = append(out, row)
-		}
-		return out, nil
+		return minuteRows(s, s.ExPool(), i, info, plan, bars, nil)
 	}, nil)
 }

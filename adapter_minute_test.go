@@ -32,6 +32,18 @@ func TestStandardMinuteUsesMarketRules(t *testing.T) {
 	}
 }
 
+func pullMinutesResult(s *Service, code model.Code, now time.Time,
+	fetch func(string) ([]*model.KlineMinute, error), supplement *minuteFallback) (FetchResult, error) {
+	i, err := code.Instrument()
+	if err != nil {
+		return FetchResult{Known: true}, err
+	}
+	rules, _ := i.Rules()
+	return pullMinuteBatch(s, code, now, s.minutePlan(i, rules), func(from string, _ map[string]struct{}) ([]*model.KlineMinute, error) {
+		return fetch(from)
+	}, supplement)
+}
+
 func pullMinutes(s *Service, code model.Code, now time.Time,
 	fetch func(string) ([]*model.KlineMinute, error), supplement *minuteFallback) error {
 	_, err := pullMinutesResult(s, code, now, fetch, supplement)

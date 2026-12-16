@@ -30,6 +30,7 @@ type Service struct {
 	goro           int
 	start          time.Time
 	end            time.Time
+	minuteMu       sync.RWMutex
 	contextMu      sync.RWMutex
 	ctx            context.Context
 	universeMu     sync.Mutex
@@ -96,6 +97,12 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 	}
 	// 固定配置快照；连接源等依赖仍由调用方持有，不复制其内部状态。
 	snapshot := *cfg
+	snapshot.MinuteSteps = cloneSteps(cfg.MinuteSteps)
+	for id, steps := range snapshot.MinuteSteps {
+		if err := validateSteps(id, steps); err != nil {
+			return nil, err
+		}
+	}
 	snapshot.Codes = append([]string(nil), cfg.Codes...)
 	snapshot.Schedules = make(map[protocol.MarketID]Schedule, len(cfg.Schedules))
 	for market, schedule := range cfg.Schedules {
@@ -111,11 +118,11 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 		return nil, fmt.Errorf("pull: RetryDelay 不能为负")
 	}
 	cfg = &snapshot
+	retry := cfg.Retry
+	if retry <= 0 {
+		retry = 3
+	}
 	if isNil(cfg.Store) {
-		retry := cfg.Retry
-		if retry <= 0 {
-			retry = tdx.DefaultRetry
-		}
 		return &Service{cfg: cfg, start: start, retry: retry, updateGate: make(chan struct{}, 1)}, nil
 	}
 
@@ -128,10 +135,6 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 	goro := cfg.Goroutines
 	if goro <= 0 {
 		goro = 8
-	}
-	retry := cfg.Retry
-	if retry <= 0 {
-		retry = tdx.DefaultRetry
 	}
 
 	// 代码列表：一次性解析并按市场分组。
@@ -246,7 +249,10 @@ func (s *Service) Close() error { s.closed.Store(true); return nil }
 
 // Config 返回配置副本（只读；Codes 切片拷贝，避免与 Service 共享底层）。
 func (s *Service) Config() Config {
+	s.minuteMu.RLock()
 	c := *s.cfg
+	c.MinuteSteps = cloneSteps(c.MinuteSteps)
+	s.minuteMu.RUnlock()
 	c.Schedules = make(map[protocol.MarketID]Schedule, len(s.cfg.Schedules))
 	for market, schedule := range s.cfg.Schedules {
 		c.Schedules[market] = schedule
@@ -504,7 +510,7 @@ func (s *Service) updateKey(prefix string) string {
 			codes = append(codes, name+"."+code.Code)
 		}
 		if s.minute {
-			if identity := id.MinuteIdentity(); identity != "" {
+			if identity := s.minuteIdentity(id); identity != "" {
 				minuteRules[name] = identity
 			}
 		}

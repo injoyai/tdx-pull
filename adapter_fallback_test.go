@@ -18,7 +18,7 @@ func tradesToMinutes(day time.Time, trades protocol.Trades, volume int64, rules 
 	if err != nil {
 		return nil, err
 	}
-	return syntheticMinutes(ks, rules), nil
+	return syntheticMinutes(ks, rules)
 }
 
 func fallbackTrades() protocol.Trades {
@@ -54,6 +54,11 @@ func TestMinuteFallbackMarketScale(t *testing.T) {
 	day := time.Date(2025, 1, 6, 0, 0, 0, 0, protocol.Location())
 	rules := protocol.StockRules()
 	rules.Trade.VolumeScale, rules.Day.VolumeScale = 10, 10
+	// 新版只接受能精确还原为整数分钟协议量的记录。
+	if rows, err := tradesToMinutes(day, fallbackTrades(), 100, rules); err == nil || len(rows) != 0 {
+		t.Fatal("不能将 10 股竞价成交截断成 0 个百股单位")
+	}
+	rules.Minute.VolumeScale = 5
 	rows, err := tradesToMinutes(day, fallbackTrades(), 100, rules)
 	if err != nil || len(rows) != 241 {
 		t.Fatal(len(rows), err)
@@ -206,13 +211,11 @@ func TestTradesToMinutesMatchesEncodedDailyVolume(t *testing.T) {
 }
 
 func TestMinuteFallbackDoesNotCountAfterCloseSharesAsIntraday(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20251209", Codes: []string{"sh.600519"}})
 	code := model.Code{Market: protocol.MarketSH, Code: "sh600519"}
 	day := s.Start()
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			return []tdx.Kline{{Time: day.Format(time.DateOnly), Volume: 1000}}, nil
 		},
@@ -236,9 +239,6 @@ func TestMinuteFallbackDoesNotCountAfterCloseSharesAsIntraday(t *testing.T) {
 }
 
 func TestMinuteFallbackRejectsMismatchedMergedDay(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20250106", Codes: []string{"sz.000001"}})
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	day := s.Start()
@@ -248,6 +248,7 @@ func TestMinuteFallbackRejectsMismatchedMergedDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			return []tdx.Kline{{Time: day.Format(time.DateOnly), Volume: 1000}}, nil
 		},
@@ -291,15 +292,12 @@ func TestMinuteFallbackRejectsMismatchedMergedDay(t *testing.T) {
 }
 
 func TestMinuteFallbackRepeatsAuctionBackfill(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	amount := 5700.0
 	c := &rangeClient{minuteMiddlewareClient: &minuteMiddlewareClient{requests: map[string]int{}}, rows: []tdx.Kline{
 		{Time: "2025-01-06 09:31", Open: 12, High: 12, Low: 11, Close: 11, Volume: 500, Amount: &amount},
 	}}
-	cfg := Config{StartAt: "20250106", EndAt: "20250106", Codes: []string{code.Key()}, Pool: fixedPool[tdx.StClient]{c}}
+	cfg := Config{MinuteSteps: map[protocol.MarketID][]MinuteStep{code.Market: {TradeFallback}}, StartAt: "20250106", EndAt: "20250106", Codes: []string{code.Key()}, Pool: fixedPool[tdx.StClient]{c}}
 	s := minuteTestService(t, cfg)
 	recheck := func() error {
 		clear(c.requests)
@@ -368,9 +366,6 @@ func TestMinuteFallbackRechecksLegacyCoverage(t *testing.T) {
 }
 
 func testMinuteFallbackRechecksLegacyCoverage(t *testing.T, old *model.MinuteCoverage) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	t.Helper()
 	s := minuteTestService(t, Config{StartAt: "20251209", Codes: []string{"sz.000001"}})
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
@@ -405,6 +400,7 @@ func testMinuteFallbackRechecksLegacyCoverage(t *testing.T, old *model.MinuteCov
 	complete := false
 	calls := 0
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			if !haveDaily {
 				return nil, nil
@@ -459,9 +455,6 @@ func testMinuteFallbackRechecksLegacyCoverage(t *testing.T, old *model.MinuteCov
 }
 
 func TestMinuteFallbackResumesWithWholeDayVolumeCheck(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20260105", Codes: []string{"sh.600519"}})
 	code := model.Code{Market: protocol.MarketSH, Code: "sh600519"}
 	day := s.Start()
@@ -481,6 +474,7 @@ func TestMinuteFallbackResumesWithWholeDayVolumeCheck(t *testing.T) {
 	}
 	prefix[1].Volume = 900
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			return []tdx.Kline{{Time: day.Format(time.DateOnly), Volume: 1000}}, nil
 		},
@@ -533,9 +527,6 @@ func TestMinuteFallbackResumesWithWholeDayVolumeCheck(t *testing.T) {
 }
 
 func TestMinuteFallbackCompletesPartialNativeBoundary(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20260105", Codes: []string{"sh.600519"}})
 	code := model.Code{Market: protocol.MarketSH, Code: "sh600519"}
 	day := s.Start()
@@ -544,6 +535,7 @@ func TestMinuteFallbackCompletesPartialNativeBoundary(t *testing.T) {
 	haveDaily := false
 	var calls int
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			if !haveDaily {
 				return nil, nil
@@ -581,15 +573,13 @@ func TestMinuteFallbackCompletesPartialNativeBoundary(t *testing.T) {
 }
 
 func TestMinuteFallbackRevalidatesNativeVolumeChanges(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20260105", Codes: []string{"sh.600519"}})
 	code := model.Code{Market: protocol.MarketSH, Code: "sh600519"}
 	day := s.Start()
 	dailyVolume := int64(1000)
 	var calls int
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			return []tdx.Kline{{Time: day.Format(time.DateOnly), Volume: dailyVolume}}, nil
 		},
@@ -636,9 +626,6 @@ func TestMinuteFallbackRevalidatesNativeVolumeChanges(t *testing.T) {
 }
 
 func TestMinuteFallbackRecoveryAndCoverage(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20250106", Codes: []string{"sz.000001"}})
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	day := s.Start()
@@ -656,6 +643,7 @@ func TestMinuteFallbackRecoveryAndCoverage(t *testing.T) {
 	fail := true
 	want := errors.New("trade page failed")
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			return []tdx.Kline{
 				{Time: day.Format(time.DateOnly), Volume: 1000}, {Time: day2.Format(time.DateOnly), Volume: 1000},
@@ -721,14 +709,12 @@ func TestMinuteFallbackRecoveryAndCoverage(t *testing.T) {
 }
 
 func TestMinuteFallbackEmptyAndNativeFailure(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20260105", Codes: []string{"sz.000001"}})
 	c := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	now := s.Start().AddDate(0, 0, 2).Add(16 * time.Hour)
 	calls := 0
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			calls++
 			return []tdx.Kline{{Time: s.Start().Format(time.DateOnly), Volume: 1000}}, nil
@@ -765,9 +751,6 @@ func TestMinuteFallbackEmptyAndNativeFailure(t *testing.T) {
 }
 
 func TestMinuteFallbackYearRollover(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20251230", Codes: []string{"sz.000001"}})
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	day := s.Start()
@@ -781,6 +764,7 @@ func TestMinuteFallbackYearRollover(t *testing.T) {
 	}
 	calls := 0
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			return []tdx.Kline{{Time: day.Format(time.DateOnly), Volume: 1000}, {Time: day.AddDate(0, 0, 1).Format(time.DateOnly), Volume: 1000}}, nil
 		},
@@ -812,9 +796,6 @@ func TestMinuteFallbackYearRollover(t *testing.T) {
 }
 
 func TestMinuteFallbackReusesCheckedDays(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20251230", Codes: []string{"sh.600519"}})
 	code := model.Code{Market: protocol.MarketSH, Code: "sh600519"}
 	day := s.Start()
@@ -824,6 +805,7 @@ func TestMinuteFallbackReusesCheckedDays(t *testing.T) {
 	expired := errors.New("已核验日期的分笔已超出服务器历史窗口")
 	var calls []time.Time
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			return []tdx.Kline{
 				{Time: day.Format(time.DateOnly), Volume: firstDayVolume},
@@ -903,9 +885,6 @@ func TestMinuteFallbackDisabledAfterPartialYear(t *testing.T) {
 }
 
 func TestMinuteFallbackIgnoresEmptyNativeScanCache(t *testing.T) {
-	if !enableTestMinutes(t, protocol.TradeFallback) {
-		return
-	}
 	s := minuteTestService(t, Config{StartAt: "20250106", Codes: []string{"sz.000001"}})
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	day := s.Start()
@@ -915,6 +894,7 @@ func TestMinuteFallbackIgnoresEmptyNativeScanCache(t *testing.T) {
 	}
 	calls := 0
 	fallback := &minuteFallback{
+		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
 			return []tdx.Kline{{Time: day.Format(time.DateOnly), Volume: 1000}}, nil
 		},

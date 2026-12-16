@@ -254,7 +254,7 @@ func TestMinuteUpdateKeyIsolation(t *testing.T) {
 	cfg.Day, cfg.Minute = true, false
 	days := minuteTestService(t, cfg)
 	sz, day := minutes.updateKey("pull:sz"), days.updateKey("pull:sh")
-	if err := id.Use(protocol.TradeFallback); err != nil {
+	if err := minutes.UseMinute(id, TradeFallback); err != nil {
 		t.Fatal(err)
 	}
 	if minutes.updateKey("pull:sh") == sh || minutes.updateKey("pull:sz") != sz || days.updateKey("pull:sh") != day {

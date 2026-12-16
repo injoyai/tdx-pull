@@ -59,11 +59,11 @@ func (c *minuteMiddlewareClient) GetHistoryTradeDay(date, code string) (*tdx.Tra
 }
 
 func TestMinuteMiddlewareSharedTrades(t *testing.T) {
-	if !enableTestMinutes(t, protocol.SplitAuction, protocol.TradeFallback) {
-		return
-	}
 	c := &minuteMiddlewareClient{requests: map[string]int{}}
-	s := minuteTestService(t, Config{StartAt: "20250106", Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c}})
+	s := minuteTestService(t, Config{
+		MinuteSteps: map[protocol.MarketID][]MinuteStep{protocol.MarketSZ: {SplitAuction, TradeFallback}},
+		StartAt:     "20250106", Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c},
+	})
 	u := stdUnit{name: protocol.MarketSZ}
 	code := model.Code{Market: u.name, Code: "sz000001"}
 	wantErr := errors.New("history unavailable")
@@ -108,15 +108,12 @@ func TestMinuteMiddlewareSharedTrades(t *testing.T) {
 }
 
 func TestMinuteRegistrationChangeDuringFetch(t *testing.T) {
-	if !enableTestMinutes(t, protocol.SplitAuction) {
-		return
-	}
 	const id = protocol.MarketBJ
-	s := minuteTestService(t, Config{StartAt: "20250106", Codes: []string{"bj.920001"}})
+	s := minuteTestService(t, Config{MinuteSteps: auctionSteps(), StartAt: "20250106", Codes: []string{"bj.920001"}})
 	code := model.Code{Market: id, Code: "bj920001"}
 	now := time.Date(2025, 1, 6, 10, 0, 0, 0, protocol.Location())
 	_, err := pullMinutesResult(s, code, now, func(string) ([]*model.KlineMinute, error) {
-		if err := id.Use(protocol.TradeFallback); err != nil {
+		if err := s.UseMinute(id, TradeFallback); err != nil {
 			t.Fatal(err)
 		}
 		return []*model.KlineMinute{{Time: "2025-01-06 09:31", Volume: 100}}, nil
@@ -132,14 +129,15 @@ func TestMinuteRegistrationChangeDuringFetch(t *testing.T) {
 type changingMinuteClient struct {
 	*minuteMiddlewareClient
 	continuous bool
+	service    *Service
 }
 
 func (c *changingMinuteClient) GetKlineMinuteUntil(code string, stop func(tdx.Kline) bool) (*tdx.KlineResp, error) {
 	var err error
 	if c.continuous {
-		err = protocol.MarketSZ.Use(protocol.MinuteFunc(func(*protocol.MinuteContext) error { return nil }))
+		err = c.service.UseMinute(protocol.MarketSZ, MinuteFunc(func(*MinuteContext) error { return nil }))
 	} else {
-		err = protocol.MarketSZ.Use(protocol.SplitAuction, protocol.TradeFallback)
+		err = c.service.UseMinute(protocol.MarketSZ, SplitAuction, TradeFallback)
 	}
 	if err != nil {
 		return nil, err
@@ -151,10 +149,7 @@ func TestMinuteRegistrationChangeRetry(t *testing.T) {
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	for _, continuous := range []bool{false, true} {
 		t.Run(fmt.Sprintf("continuous=%t", continuous), func(t *testing.T) {
-			if !enableTestMinutes(t) {
-				return
-			}
-			c := &changingMinuteClient{&minuteMiddlewareClient{requests: map[string]int{}}, continuous}
+			c := &changingMinuteClient{&minuteMiddlewareClient{requests: map[string]int{}}, continuous, nil}
 			cfg := Config{
 				StartAt: "20250106", Minute: true, Codes: []string{code.Key()},
 				Pool: fixedPool[tdx.StClient]{c}, Retry: 3, RetryDelay: time.Millisecond,
@@ -168,6 +163,7 @@ func TestMinuteRegistrationChangeRetry(t *testing.T) {
 				}
 			}
 			s := minuteTestService(t, cfg)
+			c.service = s
 			err := s.Update(true)
 			rows, readErr := s.QueryMinute(code, "", "")
 			if readErr != nil {
@@ -188,20 +184,20 @@ func TestMinuteRegistrationChangeRetry(t *testing.T) {
 }
 
 func TestMinuteRegistrationFallbackSnapshot(t *testing.T) {
-	if !enableTestMinutes(t, protocol.SplitAuction, protocol.TradeFallback) {
-		return
-	}
 	const id = protocol.MarketID("sz/stock")
 	c := &minuteMiddlewareClient{requests: map[string]int{}}
-	s := minuteTestService(t, Config{StartAt: "20250106", Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c}})
+	s := minuteTestService(t, Config{
+		MinuteSteps: map[protocol.MarketID][]MinuteStep{protocol.MarketSZ: {SplitAuction, TradeFallback}},
+		StartAt:     "20250106", Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c},
+	})
 	var dates []string
-	if err := id.Use(protocol.MinuteFunc(func(day *protocol.MinuteContext) error {
+	if err := s.UseMinute(id, MinuteFunc(func(day *MinuteContext) error {
 		if len(day.Bars) != 241 {
 			return fmt.Errorf("中间件未收到完整合并结果 %s", day.Date)
 		}
 		dates = append(dates, day.Date)
 		if len(dates) == 1 {
-			return id.Use(protocol.MinuteFunc(func(*protocol.MinuteContext) error {
+			return s.UseMinute(id, MinuteFunc(func(*MinuteContext) error {
 				return errors.New("本次查询不应执行中途追加的步骤")
 			}))
 		}
@@ -219,12 +215,12 @@ func TestMinuteRegistrationFallbackSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rules, ok := i.Rules(); !ok || len(rules.MinuteMiddlewares) != 4 {
+	if rules, ok := i.Rules(); !ok || len(s.minutePlan(i, rules).steps) != 4 {
 		t.Fatal("后续规则未更新")
 	}
 }
 
-// 分钟注册在进程内共享且只能追加。每个阶段重新运行当前测试，跨阶段只共享临时库。
+// 在不同进程中重启服务，跨阶段只共享临时库。
 func minuteTestPhase(t *testing.T, phases ...string) (phase, dir string) {
 	t.Helper()
 	if os.Getenv("TDX_PULL_TEST_NAME") == t.Name() {
@@ -262,29 +258,12 @@ func minuteTestPhase(t *testing.T, phases ...string) (phase, dir string) {
 	return "", ""
 }
 
-// 父进程返回 false，此时子进程已运行完整用例。
-func enableTestMinutes(t *testing.T, steps ...protocol.MarketMiddleware) bool {
-	t.Helper()
-	if phase, _ := minuteTestPhase(t, "run"); phase == "" {
-		return false
-	}
-	for _, id := range []protocol.MarketID{protocol.MarketSH, protocol.MarketSZ, protocol.MarketBJ} {
-		if err := id.Use(steps...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return true
-}
-
 func (c *minuteMiddlewareClient) GetKlineMinuteUntil(code string, stop func(tdx.Kline) bool) (*tdx.KlineResp, error) {
 	return c.GetKlineUntil(protocol.TypeKlineMinute, code, stop)
 }
 
 func TestUpdateScopesMinuteMiddlewares(t *testing.T) {
 	const id = protocol.MarketID("sz/stock")
-	if !enableTestMinutes(t) {
-		return
-	}
 	c := &minuteMiddlewareClient{requests: map[string]int{}}
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	s := minuteTestService(t, Config{StartAt: "20250106", Minute: true, Codes: []string{code.Key()}, Pool: fixedPool[tdx.StClient]{c}, Retry: 1})
@@ -306,7 +285,7 @@ func TestUpdateScopesMinuteMiddlewares(t *testing.T) {
 	}
 
 	// 同一服务、同一更新窗口，注册补线后必须重新检查之前的原生覆盖。
-	if err := id.Use(protocol.SplitAuction, protocol.TradeFallback); err != nil {
+	if err := s.UseMinute(id, SplitAuction, TradeFallback); err != nil {
 		t.Fatal(err)
 	}
 	update(2)
@@ -317,5 +296,66 @@ func TestUpdateScopesMinuteMiddlewares(t *testing.T) {
 	}
 	if mark, err := s.QueryMinuteCoverage(code, 2025); err != nil || mark == nil || !mark.TradeFallback {
 		t.Fatal(mark, err)
+	}
+}
+
+func TestServiceMinuteSteps(t *testing.T) {
+	const id = protocol.MarketSZ
+	steps := map[protocol.MarketID][]MinuteStep{id: {SplitAuction}}
+	s := minuteTestService(t, Config{MinuteSteps: steps, Codes: []string{"sz.000001"}})
+	other := minuteTestService(t, Config{MinuteSteps: steps, Codes: []string{"sz.000001"}})
+	steps[id][0] = TradeFallback
+	s.Config().MinuteSteps[id][0] = TradeFallback
+	if err := s.UseMinute("sz/stock", SplitAuction, TradeFallback); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		s    *Service
+		code string
+		want string
+	}{
+		{s, "sz.000001", "[SplitAuction TradeFallback]"},
+		{s, "sz.399001", "[]"},
+		{other, "sz.000001", "[SplitAuction]"},
+	} {
+		i, err := protocol.ParseInstrument(tc.code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, _ := i.Rules()
+		if got := fmt.Sprint(tc.s.minutePlan(i, rules).steps); got != tc.want {
+			t.Fatal(tc.code, got)
+		}
+	}
+	key := s.minuteIdentity(id)
+	for _, bad := range [][]MinuteStep{{nil}, {MinuteFunc(nil)}, {TradeFallback, SplitAuction}} {
+		if err := s.UseMinute(id, bad...); err == nil || s.minuteIdentity(id) != key {
+			t.Fatal("追加失败时必须保留原配置", bad)
+		}
+	}
+	if err := s.UseMinute(protocol.MarketUS, TradeFallback); err == nil {
+		t.Fatal("扩展市场不能配置分笔补线")
+	}
+}
+
+func TestMinuteCallbackProtectsCheckedRows(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit MinuteFunc
+	}{
+		{"time", func(c *MinuteContext) error { c.Bars[0].Time = c.Date + " 09:33"; return nil }},
+		{"volume", func(c *MinuteContext) error { c.Bars[0].Volume++; return nil }},
+		{"source", func(c *MinuteContext) error { c.Bars[0].Source = ""; return nil }},
+		{"delete", func(c *MinuteContext) error { c.Bars = nil; return nil }},
+		{"error", func(c *MinuteContext) error { *c.Bars[0].Amount = 1; return errors.New("reject") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			amount := 1000.0
+			row := &model.KlineMinute{Time: "2025-01-06 09:31", Source: model.MinuteSourceTrade, Volume: 100, Amount: &amount}
+			work := minuteWork{date: "2025-01-06", rows: []*model.KlineMinute{row}}
+			if err := work.apply(tc.edit, true); err == nil || work.rows[0] != row || amount != 1000 || row.Volume != 100 || row.Time != "2025-01-06 09:31" || row.Source != model.MinuteSourceTrade {
+				t.Fatal("核验记录被修改", row, err)
+			}
+		})
 	}
 }

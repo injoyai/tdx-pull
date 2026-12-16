@@ -34,7 +34,7 @@ func (c *zzqPullClient) GetHistoryTradeDay(string, string) (*tdx.TradeResp, erro
 }
 
 // TestZZQAuctionWithoutTradeFallback 验证拆竞价与分笔补线相互独立：
-// 市场只声明 SplitAuction 时，pull 不会另行请求分笔补线。
+// 服务只配置 SplitAuction 时，pull 不会另行请求分笔补线。
 func TestZZQAuctionWithoutTradeFallback(t *testing.T) {
 	if _, ok := protocol.MarketID("zzq").Exchange(); !ok {
 		t.Skip("zzq fixture 未挂载，跳过验收用例")
@@ -46,7 +46,7 @@ func TestZZQAuctionWithoutTradeFallback(t *testing.T) {
 	defer store.Close()
 	c := &zzqPullClient{}
 	s, err := New(&Config{
-		Store: store, Pool: fixedPool[tdx.StClient]{c}, StartAt: "20260101", Minute: true,
+		MinuteSteps: map[protocol.MarketID][]MinuteStep{"zzq": {SplitAuction}}, Store: store, Pool: fixedPool[tdx.StClient]{c}, StartAt: "20260101", Minute: true,
 	})
 	if err != nil {
 		t.Fatal(err)

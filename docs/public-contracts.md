@@ -29,7 +29,7 @@
 ## 行情连接池
 
 - `pull.Config.Pool` 和 `pull.Trade.Pool` 接收 `tdx.ClientPool[tdx.StClient]`，`pull.Config.ExPool` 接收 `tdx.ClientPool[tdx.ExClient]`。创建者负责关闭池。
-- `DoContext` 负责取消等待、为借用方绑定一次请求上下文，以及在回调结束后归还原客户端。回调不得保留或关闭请求视图，也不得修改共享超时。自定义客户端的取消约定见[统一 Client](https://github.com/injoyai/tdx/blob/9bb71dcdada4b1d470b4dc8e34b6e5b80c20cbf4/docs/unified-client.md#连接池与取消)。
+- `DoContext` 负责取消等待、为借用方绑定一次请求上下文，以及在回调结束后归还原客户端。回调不得保留或关闭请求视图，也不得修改共享超时。自定义客户端的取消约定见[统一 Client](https://github.com/injoyai/tdx/blob/v2.0.5-beta.1/docs/unified-client.md#连接池与取消)。
 
 ## Fetch 与 Unit
 
@@ -40,6 +40,12 @@
 `Unit.FetchDay` 和 `Unit.FetchMinute` 负责获取和增量保存，只返回 `error`。可选接口 `ResultUnit` 增加 `FetchDayResult` 和 `FetchMinuteResult`，返回 `(FetchResult, error)`。对应方法的拉取和保存行为必须一致。
 
 更新时，凡是实现了 `ResultUnit` 的任务都调用对应的结果方法，与是否配置 `OnEvent` 无关。内置任务均实现了 `ResultUnit`。包装器若嵌入了 `ResultUnit` 实现并覆写普通拉取方法，也必须覆写对应的结果方法。仅实现 `Unit` 的任务仍调用普通方法，其事件中 `Result.Known=false`，零计数不能解释为无数据。
+
+## 分钟处理
+
+`Config.MinuteSteps` 按市场路由键和品类键声明 `[]pull.MinuteStep`。构造时复制各组步骤，`Service.Config()` 返回独立副本。`Service.UseMinute(id, steps...)` 只向当前服务追加，整批成功才生效。同组不得重复内置步骤，路由和品类同时声明同一内置步骤时以首次出现为准。默认无步骤。SDK 查询和 HTTP 查询始终返回原生分钟。
+
+`pull.MinuteFunc` 接收单日 `*pull.MinuteContext`。可以修改业务量价和当日时间，修改时间后须保持相邻分钟的严格顺序。不能增删记录或更改来源。`TradeFallback` 核验后不得改时间和成交量。回调失败终止该批次。当天的拆竞价、补线及回调共享分笔请求，回调看到业务字段副本。普通查询期间追加相关步骤会触发重试，补线按开始时的配置执行到本轮结束。
 
 ## 更新与事件
 

@@ -1,6 +1,6 @@
 # 行情同步验收
 
-在 `tdx-pull` 根目录运行 `go test -v ./tests/acceptance`，可离线验证标准市场路由、分钟中间件和香港基金分钟线落库。未挂载测试市场时，ZZQ 用例会跳过。
+在 `tdx-pull` 根目录运行 `go test -v ./tests/acceptance`，可离线验证标准市场路由、服务内分钟处理和香港基金分钟线落库。未挂载测试市场时，ZZQ 用例会跳过。
 
 ## 挂载本地 SDK 测试市场
 
@@ -26,8 +26,8 @@ GOWORK=off go test -v -modfile="$tmp/accept.mod" -overlay="$tmp/zzq.json" \
 
 ```sh
 sed 's/return hkEquityRules(SecurityFund), nil/rules := hkEquityRules(SecurityFund); rules.Minute.VolumeScale = 10; return rules, nil/' \
-  "$sdk/protocol/market/hk.go" > "$tmp/hk.go"
-printf '{"Replace":{"%s/protocol/market/hk.go":"%s/hk.go"}}\n' \
+  "$sdk/protocol/market/hk.go" > "$tmp/_hk.go"
+printf '{"Replace":{"%s/protocol/market/hk.go":"%s/_hk.go"}}\n' \
   "$sdk" "$tmp" > "$tmp/hk.json"
 GOWORK=off TDX_ACCEPT_HK_FUND_MINUTE_SCALE=10 go test -v \
   -modfile="$tmp/accept.mod" -overlay="$tmp/hk.json" \
