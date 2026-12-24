@@ -16,10 +16,10 @@
 需要 Go 1.25 或更高版本。在应用模块目录安装公开发布版。
 
 ```bash
-go get github.com/injoyai/tdx-pull@v0.0.2
+go get github.com/injoyai/tdx-pull@v0.1.0
 ```
 
-当前源码使用 tdx v2.3.0，并提供 MySQL 支持。上面的 v0.0.2 不包含这些变化，使用当前源码请按下文配置本地工作区。旧应用的导入路径及数据注意事项见[迁移指南](docs/v2-migration.md)。
+v0.1.0 使用 tdx v2.3.0，新增 [MySQL 存储](storage/mysql/README.md)。升级前请查看[迁移指南](docs/v2-migration.md#升级至-tdx-v230)，了解分笔和 HTTP 返回字段的量额单位变化。
 
 需要同时调试 SDK 和同步库时，假设本地的 `tdx`、`tdx-pull` 和应用模块 `app` 在同一目录下。在三个目录的上级创建本地 Go 工作区。仅验证这两个库时可省略 `./app`。
 

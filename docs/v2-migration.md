@@ -1,6 +1,6 @@
 # 从 tdx SDK 迁移到 tdx-pull
 
-模块路径为 `github.com/injoyai/tdx-pull`，根包名为 `pull`。按[本地安装与联调](../README.md#本地安装与联调)安装 `v0.0.2`，或通过 Go 工作区联调本地源码。
+模块路径为 `github.com/injoyai/tdx-pull`，根包名为 `pull`。按[本地安装与联调](../README.md#本地安装与联调)安装 `v0.1.0`，或通过 Go 工作区联调本地源码。
 
 ## 更新导入路径
 
@@ -26,7 +26,7 @@
 
 ## 升级至 tdx v2.3.0
 
-当前源码新增 [MySQL 存储](../storage/mysql/README.md)。将 `mysql.New(dsn)` 的返回值传给 `Config.Store` 即可。请使用独立数据库。日线按市场与品类分表，分钟再按源年份分表。未发布试验版的 `pull_*` 表和自定义映射不会自动读取、重命名或迁移。要沿用其他表结构，请实现 `storage.BarStore`。沿用 SQLite 时无需调整目录。两个后端之间不会自动迁移数据或完成标记。
+tdx-pull v0.1.0 新增 [MySQL 存储](../storage/mysql/README.md)。将 `mysql.New(dsn)` 的返回值传给 `Config.Store` 即可。请使用独立数据库。日线按市场与品类分表，分钟再按源年份分表。未发布试验版的 `pull_*` 表和自定义映射不会自动读取、重命名或迁移。要沿用其他表结构，请实现 `storage.BarStore`。沿用 SQLite 时无需调整目录。两个后端之间不会自动迁移数据或完成标记。
 
 - `protocol.Trade.Volume` 改为 `int64`，与统一行情使用相同的股、份或张。带代码的分笔和 K 线 CSV 对沪深 ETF、LOF 标注为份。手动构造分笔时同时提供 `Amount`。合成分钟、CSV、复权和换手率计算直接使用业务数量。自定义规则的倍率用于解码，`CheckedMinutes` 不再要求成交量能整除分钟倍率。
 - **HTTP 量额口径变化**。标准分笔的 `Standard.Volume` 从协议数量改为最小单位，增加 `Standard.Amount`。扩展 K 线的 `Extended.Trade` 为业务数量，`Extended.Amount` 为原币种金额。优先读取顶层 `Volume` 和可空的 `Amount`。标准指数和沪市板块分笔保留成交额，成交量不可用。
