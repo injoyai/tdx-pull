@@ -2,11 +2,10 @@ package sqlite
 
 import (
 	"errors"
-	"slices"
-	"strings"
 
 	"github.com/injoyai/tdx-pull/model"
 	"github.com/injoyai/tdx-pull/storage"
+	"github.com/injoyai/tdx-pull/storage/internal/barwrite"
 	"github.com/injoyai/tdx/v2/protocol"
 	"xorm.io/xorm"
 )
@@ -62,18 +61,11 @@ func writeDay(session *xorm.Session, from string, ks []*model.KlineDay) error {
 }
 
 func writeMin(session *xorm.Session, batch storage.MinuteRange) error {
-	from, before, ks := batch.From, batch.Before, batch.Rows
+	from, exclusive, ks := barwrite.Changes(batch)
+	before := batch.Before
 	condition := "Time >= ?"
-	// 范围核对需要完整快照，已核对且未变的前缀无需删掉再插入。
-	if len(batch.Previous) > 0 && slices.IsSortedFunc(ks, func(a, b *model.KlineMinute) int {
-		return strings.Compare(a.Time, b.Time)
-	}) {
-		for _, old := range batch.Previous {
-			if len(ks) == 0 || !sameMinute(old, ks[0]) {
-				break
-			}
-			condition, from, ks = "Time > ?", old.Time, ks[1:]
-		}
+	if exclusive {
+		condition = "Time > ?"
 	}
 	del := session.Where(condition, from)
 	if before != "" {

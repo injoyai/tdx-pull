@@ -11,7 +11,6 @@ import (
 	pull "github.com/injoyai/tdx-pull"
 	"github.com/injoyai/tdx-pull/metadata"
 	"github.com/injoyai/tdx/v2"
-	"github.com/injoyai/tdx/v2/protocol"
 )
 
 // 同一份日线用于前后复权、因子和换手率计算。
@@ -73,7 +72,7 @@ func run() error {
 	latest := ks[len(ks)-1]
 	if equity := gb.GetEquity(*code, latest.Time); equity != nil {
 		fmt.Println("总股本:", equity.Total, "流通股本:", equity.Float)
-		if rate, ok := gb.Turnover(*code, latest.Time, protocol.ToShares(latest.Volume)); ok {
+		if rate, ok := gb.Turnover(*code, latest.Time, latest.Volume); ok {
 			fmt.Println("换手率:", rate)
 		}
 	} else {

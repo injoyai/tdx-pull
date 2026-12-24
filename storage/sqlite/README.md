@@ -2,7 +2,7 @@
 
 `import "github.com/injoyai/tdx-pull/storage/sqlite"`
 
-本包随 `tdx-pull` 提供 SQLite 和 XORM 实现。不内置 MySQL；其他行情后端由应用实现 storage.BarStore；元数据持久化由应用自行安排。
+本包随 `tdx-pull` 提供 SQLite 和 XORM 实现。使用 MySQL 请见[独立的 MySQL 后端](../mysql/README.md)。
 
 | 入口 | 作用 |
 | --- | --- |

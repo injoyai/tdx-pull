@@ -277,9 +277,9 @@ func TestMinuteCoverageRejectsOffGridMinutes(t *testing.T) {
 			date := day.Format(time.DateOnly)
 			now := day.AddDate(1, 0, 0)
 			trades := protocol.Trades{
-				{Time: "09:25", Volume: 1, Price: 10},
-				{Time: "09:30", Volume: 5, Price: 10},
-				{Time: "11:29", Volume: 4, Price: 10},
+				{Time: "09:25", Volume: 100, Price: 10, Amount: 1000},
+				{Time: "09:30", Volume: 500, Price: 10, Amount: 5000},
+				{Time: "11:29", Volume: 400, Price: 10, Amount: 4000},
 			}
 			f := &minuteFallback{
 				steps: []MinuteStep{TradeFallback},

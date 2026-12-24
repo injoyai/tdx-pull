@@ -82,8 +82,8 @@ func (s *minuteSource) GetHistoryTradeDay(date, code string) (*tdx.TradeResp, er
 	if err != nil {
 		return nil, err
 	}
-	tr := &protocol.Trade{Time: "09:25", Price: 10, Volume: s.lots}
-	return &tdx.TradeResp{Instrument: i, Date: date, Count: 1, List: []tdx.Trade{{Date: date, Time: "09:25:00", Price: &tr.Price, Volume: int64(s.lots) * 100, Standard: tr}}}, nil
+	tr := &protocol.Trade{Time: "09:25", Price: 10, Volume: int64(s.lots) * 100, Amount: float64(s.lots) * 1000}
+	return &tdx.TradeResp{Instrument: i, Date: date, Count: 1, List: []tdx.Trade{{Date: date, Time: "09:25:00", Price: &tr.Price, Volume: tr.Volume, Amount: &tr.Amount, Standard: tr}}}, nil
 }
 
 // SDK 返回原生分钟，处理步骤在 pull 落库前执行。

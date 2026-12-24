@@ -18,15 +18,15 @@ func tradesToMinutes(day time.Time, trades protocol.Trades, volume int64, rules 
 	if err != nil {
 		return nil, err
 	}
-	return syntheticMinutes(ks, rules)
+	return syntheticMinutes(ks), nil
 }
 
 func fallbackTrades() protocol.Trades {
 	return protocol.Trades{
-		{Time: "09:30", Price: 12, Volume: 2},
-		{Time: "09:25", Price: 10, Volume: 1},
-		{Time: "09:30", Price: 11, Volume: 3},
-		{Time: "13:00", Price: 13, Volume: 4},
+		{Time: "09:30", Price: 12, Volume: 200, Amount: 2400},
+		{Time: "09:25", Price: 10, Volume: 100, Amount: 1000},
+		{Time: "09:30", Price: 11, Volume: 300, Amount: 3300},
+		{Time: "13:00", Price: 13, Volume: 400, Amount: 5200},
 	}
 }
 
@@ -54,12 +54,13 @@ func TestMinuteFallbackMarketScale(t *testing.T) {
 	day := time.Date(2025, 1, 6, 0, 0, 0, 0, protocol.Location())
 	rules := protocol.StockRules()
 	rules.Trade.VolumeScale, rules.Day.VolumeScale = 10, 10
-	// 新版只接受能精确还原为整数分钟协议量的记录。
-	if rows, err := tradesToMinutes(day, fallbackTrades(), 100, rules); err == nil || len(rows) != 0 {
-		t.Fatal("不能将 10 股竞价成交截断成 0 个百股单位")
+	// 竞价只有 10 股，即使分钟倍率为 100 也要保留。
+	trades := fallbackTrades()
+	for _, tr := range trades {
+		tr.Volume /= 10
+		tr.Amount /= 10
 	}
-	rules.Minute.VolumeScale = 5
-	rows, err := tradesToMinutes(day, fallbackTrades(), 100, rules)
+	rows, err := tradesToMinutes(day, trades, 100, rules)
 	if err != nil || len(rows) != 241 {
 		t.Fatal(len(rows), err)
 	}
@@ -77,7 +78,7 @@ func TestMinuteFallbackMarketScale(t *testing.T) {
 	}
 	// 日线每单位 10 股，分笔每单位 5 股。日线原始槽位 2^24+1 舍入为 2^24。
 	rules.Trade.VolumeScale = 5
-	trades := protocol.Trades{{Time: "10:00", Price: 10, Volume: 2 * (1<<24 + 1)}}
+	trades = protocol.Trades{{Time: "10:00", Price: 10, Volume: 10 * (1<<24 + 1), Amount: 100 * (1<<24 + 1)}}
 	if _, err := tradesToMinutes(day, trades, (1<<24)*10, rules); err != nil {
 		t.Fatal("未按日线倍率核对协议精度", err)
 	}
@@ -87,7 +88,7 @@ func TestTradesToMinutesTimeAndValues(t *testing.T) {
 	loc := time.FixedZone("test-CN", 8*3600)
 	day := time.Date(2025, 1, 6, 0, 0, 0, 0, loc)
 	trades := fallbackTrades()
-	trades = append(trades, &protocol.Trade{Time: "15:18", Price: 13, Volume: 2})
+	trades = append(trades, &protocol.Trade{Time: "15:18", Price: 13, Volume: 200, Amount: 2600})
 	before := *trades[0]
 	rows, err := tradesToMinutes(day, trades, 1000, protocol.StockRules())
 	if err != nil || len(rows) != 241 {
@@ -177,10 +178,13 @@ func TestTradesToMinutesMatchesEncodedDailyVolume(t *testing.T) {
 	for minute := 0; minute < 120; minute++ {
 		trades = append(trades, &protocol.Trade{
 			Time:  day.Add(9*time.Hour + 30*time.Minute + time.Duration(minute)*time.Minute).Format("15:04"),
-			Price: 3.1, Volume: int(actualLots / 120),
+			Price: 3.1, Volume: protocol.ToShares(actualLots / 120),
 		})
 	}
-	trades[0].Volume += int(actualLots % 120)
+	trades[0].Volume += protocol.ToShares(actualLots % 120)
+	for _, tr := range trades {
+		tr.Amount = tr.Price * float64(tr.Volume)
+	}
 	bars, err := tradesToMinutes(day, trades, dailyVolume, rule)
 	if err != nil || len(bars) != 241 {
 		t.Fatalf("complete trades: %d bars, err = %v", len(bars), err)
@@ -204,7 +208,8 @@ func TestTradesToMinutesMatchesEncodedDailyVolume(t *testing.T) {
 	if !hasMinuteDay(stored, day, false) {
 		t.Fatal("完整原生分钟未复用")
 	}
-	trades[0].Volume -= 4
+	trades[0].Volume -= 400
+	trades[0].Amount = trades[0].Price * float64(trades[0].Volume)
 	if _, err := tradesToMinutes(day, trades, dailyVolume, rule); err == nil {
 		t.Fatal("volume outside the encoded daily value was accepted")
 	}
@@ -221,8 +226,8 @@ func TestMinuteFallbackDoesNotCountAfterCloseSharesAsIntraday(t *testing.T) {
 		},
 		trades: testDayTrades(func(d time.Time) (protocol.Trades, error) {
 			return protocol.Trades{
-				{Time: "10:00", Price: 10, Volume: 8},
-				{Time: "15:18", Price: 10, Volume: 2},
+				{Time: "10:00", Price: 10, Volume: 800, Amount: 8000},
+				{Time: "15:18", Price: 10, Volume: 200, Amount: 2000},
 			}, nil
 		}),
 	}
@@ -370,7 +375,7 @@ func testMinuteFallbackRechecksLegacyCoverage(t *testing.T, old *model.MinuteCov
 	s := minuteTestService(t, Config{StartAt: "20251209", Codes: []string{"sz.000001"}})
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	day := s.Start()
-	incomplete := protocol.Trades{{Time: "10:00", Price: 10, Volume: 8}}
+	incomplete := protocol.Trades{{Time: "10:00", Price: 10, Volume: 800, Amount: 8000}}
 	rows, err := tradesToMinutes(day, incomplete, 800, protocol.StockRules())
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +399,7 @@ func testMinuteFallbackRechecksLegacyCoverage(t *testing.T, old *model.MinuteCov
 			t.Fatal(err)
 		}
 	}
-	incomplete = append(incomplete, &protocol.Trade{Time: "15:18", Price: 10, Volume: 2})
+	incomplete = append(incomplete, &protocol.Trade{Time: "15:18", Price: 10, Volume: 200, Amount: 2000})
 	now := time.Date(2026, 1, 6, 16, 0, 0, 0, protocol.Location())
 	haveDaily := false
 	complete := false
@@ -586,7 +591,8 @@ func TestMinuteFallbackRevalidatesNativeVolumeChanges(t *testing.T) {
 		trades: testDayTrades(func(date time.Time) (protocol.Trades, error) {
 			calls++
 			trades := fallbackTrades()
-			trades[3].Volume = int((dailyVolume - 600) / 100)
+			trades[3].Volume = dailyVolume - 600
+			trades[3].Amount = trades[3].Price * float64(trades[3].Volume)
 			return trades, nil
 		}),
 	}
@@ -819,7 +825,7 @@ func TestMinuteFallbackReusesCheckedDays(t *testing.T) {
 					return nil, expired
 				}
 				return append(fallbackTrades(), &protocol.Trade{
-					Time: "15:18", Price: 13, Volume: 2,
+					Time: "15:18", Price: 13, Volume: 200, Amount: 2600,
 				}), nil
 			}
 			return fallbackTrades(), nil
@@ -927,7 +933,7 @@ func testDayTrades(load func(time.Time) (protocol.Trades, error)) func(time.Time
 		date := day.Format("20060102")
 		resp := &tdx.TradeResp{Date: date, Count: len(ts)}
 		for _, tr := range ts {
-			resp.List = append(resp.List, tdx.Trade{Date: date, Time: tr.Time + ":00", Price: &tr.Price, Volume: int64(tr.Volume) * protocol.SharesPerLot, Standard: tr})
+			resp.List = append(resp.List, tdx.Trade{Date: date, Time: tr.Time + ":00", Price: &tr.Price, Volume: tr.Volume, Amount: &tr.Amount, Standard: tr})
 		}
 		return resp, nil
 	}

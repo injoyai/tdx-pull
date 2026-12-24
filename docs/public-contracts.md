@@ -6,7 +6,7 @@
 
 - `Code.Market/Code.Code` 共同定义证券身份；市场路由与输入形式见 [市场路由](../README.md#代码自动路由)。代码主体保留期货大小写，不把不同身份混为一条记录。
 - `KlineDay.Time` 为 `YYYY-MM-DD`；`KlineMinute.Time` 为 `YYYY-MM-DD HH:MM`。它们是源日期／钟面时间，不推导来源时区、Unix 时间或夜盘交易日。
-- OHLC 和 Amount 是原币种／报价单位；Volume 使用统一 Client 的最小单位，股票为股、可转债和期货为张。`Amount=nil` 表示未知，非 nil 的零表示真实零；不能以当前值回填历史缺失金额。
+- OHLC 和 Amount 是原币种／报价单位；Volume 使用统一 Client 的最小单位，股票为股、沪深 ETF 和 LOF 为份、可转债和期货为张。`Amount=nil` 表示未知，非 nil 的零表示真实零；不能以当前值回填历史缺失金额。
 - 板块指数日线的 `Volume` 为股数。标准指数和板块指数原生分钟 K 线的 `Volume=0` 表示通达信没有提供可用成交量，OHLC 和成交额照常保存。
 - `KlineMinute.Source=""` 为原生分钟，`"trade"` 为分笔合成；合成结果不等于原生分钟精度。
 - `MinuteCoverage.From` 是已处理请求范围左端；原生扫描 `Through` 为空，分笔覆盖 `Through` 为右开端点。覆盖只证明已处理服务器可提供的范围，不证明历史无缺笔。
@@ -22,14 +22,21 @@
 - `SaveDay/SaveMinute` 在一次原子操作内删除 `Time>=from` 的尾部后插入；分钟仅影响给定年，空 `from` 为全部日线／指定年分钟。空批次不删除、也不写覆盖状态。
 - 分钟行情和非 nil 覆盖状态原子提交；失败保留原数据和原覆盖。写入边界与覆盖左端可不同，不得因认证较早的请求范围而删除服务器未返回的本地前缀。
 - 相容原生覆盖取范围并集；分笔覆盖只合并相接或重叠区间，不跨过未扫描空隙。不相容覆盖按新范围替换。
-- `LoadUpdate` 缺少键返回 `has=false`，只读不创建占位；`SaveUpdate` 支持首次保存和覆盖，任务完成键存 Unix 秒，由 pull 生成。定义绑定使用 `pull:definition:` 保留键和负整数指纹，SQLite 支持原子绑定。
+- `LoadUpdate` 缺少键返回 `has=false`，只读不创建占位；`SaveUpdate` 支持首次保存和覆盖，任务完成键存 Unix 秒，由 pull 生成。定义绑定使用 `pull:definition:` 保留键和负整数指纹，SQLite 和 MySQL 支持原子绑定。
 - `Identity` 非空、稳定、区分数据集且不含凭证；同一数据集的连接使用相同身份。Store 由应用关闭。
 - 事务边界为单次保存，不保证多个年份、多个证券或行情与市场完成标记整体回滚，也不提供跨进程任务锁。
+
+## MySQL
+
+- `mysql.New(dsn)` 创建并管理连接池，初始化公共表，调用方负责关闭 Store。一个数据库对应一套数据。
+- 日线按市场和品类分表，分钟再按源年份分表。首次写入非空数据时建表，读取不建表。跨年查询按源时间排序，缺失年份返回空数据，数据库错误仍须返回。
+- 已有表需要符合[标准表结构](../storage/mysql/README.md)。分钟年表缺失或该证券在年表中没有记录时，旧覆盖标记失效。公共覆盖表缺失仍返回错误。
+- 特殊存储布局由应用实现 `storage.BarStore`。内置后端不自动迁移表和更新状态。
 
 ## 行情连接池
 
 - `pull.Config.Pool` 和 `pull.Trade.Pool` 接收 `tdx.ClientPool[tdx.StClient]`，`pull.Config.ExPool` 接收 `tdx.ClientPool[tdx.ExClient]`。创建者负责关闭池。
-- `DoContext` 负责取消等待、为借用方绑定一次请求上下文，以及在回调结束后归还原客户端。回调不得保留或关闭请求视图，也不得修改共享超时。自定义客户端的取消约定见[统一 Client](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#连接池与取消)。
+- `DoContext` 负责取消等待、为借用方绑定一次请求上下文，以及在回调结束后归还原客户端。回调不得保留或关闭请求视图，也不得修改共享超时。自定义客户端的取消约定见[统一 Client](https://github.com/injoyai/tdx/blob/v2.3.0/docs/unified-client.md#连接池与取消)。
 
 ## Fetch 与 Unit
 
@@ -45,7 +52,7 @@
 
 `Config.MinuteSteps` 按市场路由键和品类键声明 `[]pull.MinuteStep`。构造时复制各组步骤，`Service.Config()` 返回独立副本。`Service.UseMinute(id, steps...)` 只向当前服务追加，整批成功才生效。同组不得重复内置步骤，路由和品类同时声明同一内置步骤时以首次出现为准。默认无步骤。SDK 查询和 HTTP 查询始终返回原生分钟。
 
-`pull.SplitAuction` 使用 [SDK 的竞价拆分规则](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#竞价拆分)。原生首分钟量额不足时仍保留竞价，扣减后的负余额记为 0。
+`pull.SplitAuction` 使用 [SDK 的竞价拆分规则](https://github.com/injoyai/tdx/blob/v2.3.0/docs/unified-client.md#竞价拆分)。原生首分钟量额不足时仍保留竞价，扣减后的负余额记为 0。
 
 `pull.MinuteFunc` 接收单日 `*pull.MinuteContext`。可以修改业务量价和当日时间，修改时间后须保持相邻分钟的严格顺序。不能增删记录或更改来源。`TradeFallback` 核验后不得改时间和成交量。回调失败终止该批次。当天的拆竞价、补线及回调共享分笔请求，回调看到业务字段副本。普通查询期间追加相关步骤会触发重试，补线按开始时的配置执行到本轮结束。
 
@@ -82,6 +89,8 @@ err := service.UpdateWithOptions(ctx, pull.UpdateOptions{
 | `failed` | 获取、保存、取消或完成标记错误，通过 Err 返回；失败阶段优先于无数据判断 |
 
 ## 旧版本升级注意事项
+
+- 使用 tdx v2.3.0 时，HTTP 嵌套字段的量额单位及手工构造分笔的要求有变化。详见[迁移说明](v2-migration.md#升级至-tdx-v230)。
 
 - **`protocol.Market` 有源码不兼容变更。** `Info()` 返回单条路由的 `MarketSpec`，新增 `Match(string) bool`。同一简称下的品类对象由 `protocol.Register` 一次注册。`MarketID.Info()` 仍返回聚合资料，pull 和存储仍按路由区分。自定义市场的规则构造、竞价能力和版本标识见[迁移指南](v2-migration.md#自定义市场定义变更)。
 - **连接池类型有源码不兼容变更**。旧池的工厂、回调和测试替身按[迁移指南](v2-migration.md#连接池与更新)调整。此项不改变行情字段、单位或存储格式。

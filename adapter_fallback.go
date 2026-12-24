@@ -195,11 +195,7 @@ func (w *minuteWork) supplement(rows map[string]*model.KlineMinute, volume int64
 	if err != nil {
 		return err
 	}
-	synthetic, err := syntheticMinutes(bars, w.rules)
-	if err != nil {
-		return err
-	}
-	return mergeTradeMinutes(rows, synthetic)
+	return mergeTradeMinutes(rows, syntheticMinutes(bars))
 }
 
 func mergeMinuteDay(day time.Time, historical bool, local, native []*model.KlineMinute, coverage *model.MinuteCoverage,
@@ -342,20 +338,16 @@ func mergeTradeMinutes(rows map[string]*model.KlineMinute, trades []*model.Kline
 	return nil
 }
 
-// CheckedMinutes 返回分钟协议量，成交额已按实际分笔业务量计算。
-func syntheticMinutes(ks protocol.Klines, rules protocol.InstrumentRules) ([]*model.KlineMinute, error) {
+// CheckedMinutes 已按股、份或张汇总，量额直接入库。
+func syntheticMinutes(ks protocol.Klines) []*model.KlineMinute {
 	out := make([]*model.KlineMinute, 0, len(ks))
 	for _, k := range ks {
-		volume, err := rules.Minute.ToStorageVolume(k.Volume)
-		if err != nil {
-			return nil, err
-		}
 		amount := k.Amount
 		out = append(out, &model.KlineMinute{
 			Time: k.Time.Format(protocol.TimeLayout), Open: k.Open, High: k.High,
-			Low: k.Low, Close: k.Close, Volume: volume,
+			Low: k.Low, Close: k.Close, Volume: k.Volume,
 			Amount: &amount, Source: model.MinuteSourceTrade,
 		})
 	}
-	return out, nil
+	return out
 }

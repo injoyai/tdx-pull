@@ -291,6 +291,6 @@ curl "http://localhost:8080/quote?codes=hk.00700,cff.IF2609"
 
 HTTP 分钟 K 线保留原生首分钟。`/kline/range` 的扩展结算价见 `List[].Extended.Price`。`Count` 仅表示有效记录数，遇到全零日线占位时不能用它推算下一页偏移。需要完整历史可用 `/kline/day/all`。
 
-`Standard` 和 `Extended` 分别保留标准和扩展市场的协议数据。调用方优先使用统一字段。HTTP 响应沿用 `code/msg/data` 包装。
+`Standard` 和 `Extended` 保留市场专用字段。使用 tdx v2.3.0 时，标准分笔的 `Standard.Volume` 和扩展 K 线的 `Extended.Trade` 已是股、份或张。分笔 `Standard.Amount` 和 K 线 `Extended.Amount` 使用原币种。需要区分缺失和真实零时读取统一的 `Amount`。HTTP 响应沿用 `code/msg/data` 包装。
 
 已移除 `/index/*`、`/ex/markets`、`/ex/quote`、`/ex/bars`、`/ex/minute*`、`/ex/trade*`、`/ex/bars/range`，不提供重定向。指数改用 `/kline/*`，扩展品种改用带前缀代码的统一接口。

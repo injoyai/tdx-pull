@@ -10,7 +10,7 @@ import (
 // ensureTable 只初始化缺失的 SQLite 表及索引，不自动迁移已有表。
 func ensureTable(db *xorm.Engine, record any) error {
 	if db.Dialect().URI().DBType != schemas.SQLITE {
-		return errors.New("内置 SQLStore 仅支持 SQLite；其他数据库请提供自定义 Store")
+		return errors.New("sqlite: 需要 SQLite 引擎，MySQL 请使用 storage/mysql")
 	}
 	exists, err := db.IsTableExist(record)
 	if err != nil || exists {

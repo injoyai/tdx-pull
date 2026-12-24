@@ -518,7 +518,7 @@ func TestReplaceMinuteRangeChecksSnapshotAndCoverage(t *testing.T) {
 	check := func(want *model.KlineMinute) {
 		t.Helper()
 		rows, err := s.QueryMinute(code, from, before)
-		if err != nil || len(rows) != 2 || !sameMinute(rows[0], want) || !sameMinute(rows[1], tail) {
+		if err != nil || len(rows) != 2 || !reflect.DeepEqual(rows[0], want) || !reflect.DeepEqual(rows[1], tail) {
 			t.Fatalf("分钟记录=%+v, err=%v", rows, err)
 		}
 		mark, err := s.QueryMinuteCoverage(code, year)

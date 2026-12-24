@@ -24,6 +24,14 @@
 
 仅变更模块路径时，现有 SQLite 文件、元数据快照、CSV 布局和 HTTP 路由沿用原有格式。请检查应用的数据目录。切换工作目录后，相同的相对路径可能指向另一份数据。确认新旧程序指向同一预期数据集后，再启用更新任务。
 
+## 升级至 tdx v2.3.0
+
+当前源码新增 [MySQL 存储](../storage/mysql/README.md)。将 `mysql.New(dsn)` 的返回值传给 `Config.Store` 即可。请使用独立数据库。日线按市场与品类分表，分钟再按源年份分表。未发布试验版的 `pull_*` 表和自定义映射不会自动读取、重命名或迁移。要沿用其他表结构，请实现 `storage.BarStore`。沿用 SQLite 时无需调整目录。两个后端之间不会自动迁移数据或完成标记。
+
+- `protocol.Trade.Volume` 改为 `int64`，与统一行情使用相同的股、份或张。带代码的分笔和 K 线 CSV 对沪深 ETF、LOF 标注为份。手动构造分笔时同时提供 `Amount`。合成分钟、CSV、复权和换手率计算直接使用业务数量。自定义规则的倍率用于解码，`CheckedMinutes` 不再要求成交量能整除分钟倍率。
+- **HTTP 量额口径变化**。标准分笔的 `Standard.Volume` 从协议数量改为最小单位，增加 `Standard.Amount`。扩展 K 线的 `Extended.Trade` 为业务数量，`Extended.Amount` 为原币种金额。优先读取顶层 `Volume` 和可空的 `Amount`。标准指数和沪市板块分笔保留成交额，成交量不可用。
+- 若曾单独升级 SDK 至 v2.2.0 或更高版本，同时仍使用旧版补线或 CSV 换算逻辑，请核对这些批次的量额。升级不会重写已保存的历史记录。
+
 ## v0.0.2 升级至 tdx v2.0.5-beta.2
 
 已启用 `pull.SplitAuction` 的服务沿用原配置。有有效竞价分笔时，即使分笔与原生分钟量价不一致也会拆分。若竞价量额超过原生首分钟，保留竞价，09:31 对应的余额记为 0，此时合计可能超过原生总数。没有启用该步骤的服务仍保存原生分钟。升级不会自动重算之前的零量占位。
@@ -33,7 +41,7 @@
 - 直接引用连接类型时，把 `github.com/injoyai/ios` 和 `github.com/injoyai/ios/client` 分别改为 `github.com/injoyai/ios/v2` 和 `github.com/injoyai/ios/v2/client`。仅使用 `tdx.With*` 的调用方式保持不变。默认重试仍为三次。
 - SDK 已移除分钟中间件。原来调用 `id.Use(protocol.SplitAuction, protocol.TradeFallback)` 的应用，改为对每个需要的服务调用 `s.UseMinute(id, pull.SplitAuction, pull.TradeFallback)` 并检查错误，也可以在构造服务时配置 [MinuteSteps](../README.md#历史分笔兜底股票etflof)。请在首次更新前完成配置。单独调用 SDK 的 K 线查询只返回原生分钟。
 - 从自定义市场的 `InstrumentRules` 移除 `MinuteMiddlewares`。将 `protocol.MinuteFunc`、`protocol.MinuteContext` 和 `protocol.MinuteTrade` 改为 `pull` 包中的同名类型。回调的 `Bars` 为 `[]model.KlineMinute`。将原市场自带的函数放在对应服务的步骤列表中，保留原执行顺序。
-- 自定义市场需同时声明正确的分笔、分钟和日线数量倍率。新版 `CheckedMinutes` 要求每分钟业务量能按分钟倍率精确还原，不能整除时返回错误。金额已按分笔业务量计算。详见 [SDK 的分钟合成规则](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#标准分笔时间与分钟合成)。
+- 自定义市场需同时声明正确的分笔、分钟和日线数量倍率。当时的 `CheckedMinutes` 要求每分钟业务量能按分钟倍率精确还原，不能整除时返回错误。金额已按分笔业务量计算。详见 [SDK 的分钟合成规则](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#标准分笔时间与分钟合成)。
 - **HTTP K 线响应有不兼容变更。** `data` 直接使用新版 `tdx.KlineResp`。`Category` 改为业务周期，日线为 9，一分钟为 7。区间结算价从 `RangeExtended.SettlementPrice` 改读 `Extended.Price`。单页不再返回 `Skipped`，需要完整日线历史时使用 `/kline/day/all`。
 
 ## 连接池与更新

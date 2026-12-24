@@ -9,7 +9,7 @@ import (
 	"github.com/injoyai/tdx/v2/protocol"
 )
 
-// KlinesToCSV 接受统一 Client 的 K 线。可转债成交量为张，股票为股，未知成交额留空。
+// KlinesToCSV 接受统一 Client 的 K 线。可转债成交量为张，沪深基金为份，股票为股，未知成交额留空。
 // 日线时间列为空，价格和金额表头适用于人民币数据。
 func KlinesToCSV(filename string, code, name string, ks []tdx.Kline) error {
 	data := [][]any{{"日期", "时间", "代码", "名称", "开盘(元)", "最高(元)", "最低(元)", "收盘(元)", volumeTitle(code), "成交额(元)"}}
@@ -58,6 +58,10 @@ func TradesToCSVForCode(filename, code string, ts []tdx.Trade) error {
 }
 
 func volumeTitle(code string) string {
+	code = protocol.AddPrefix(code)
+	if protocol.IsETF(code) {
+		return "成交量(份)"
+	}
 	if protocol.IsConvertibleBond(code) {
 		return "成交量(张)"
 	}

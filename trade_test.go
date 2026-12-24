@@ -80,8 +80,8 @@ func (c *yearTradeClient) GetHistoryTradeDay(date, code string) (*tdx.TradeResp,
 		clocks = []string{c.clock}
 	}
 	for _, clock := range clocks {
-		tr := &protocol.Trade{Time: clock, Price: 10, Volume: 1}
-		resp.List = append(resp.List, tdx.Trade{Date: date, Time: clock + ":00", Price: &tr.Price, Volume: 100, Standard: tr})
+		tr := &protocol.Trade{Time: clock, Price: 10, Volume: 100, Amount: 1000}
+		resp.List = append(resp.List, tdx.Trade{Date: date, Time: clock + ":00", Price: &tr.Price, Volume: tr.Volume, Amount: &tr.Amount, Standard: tr})
 	}
 	resp.Count = len(resp.List)
 	return resp, nil
@@ -317,6 +317,8 @@ func TestTradeMissingDependencies(t *testing.T) {
 
 func TestTradePeriods(t *testing.T) {
 	t.Run("stock", func(t *testing.T) { testTradePeriods(t, "sz.000001", "成交量(股)", 100, 10, 1000) })
+	t.Run("ETF", func(t *testing.T) { testTradePeriods(t, "sh.510300", "成交量(份)", 100, 1, 100) })
+	t.Run("LOF", func(t *testing.T) { testTradePeriods(t, "sz.161725", "成交量(份)", 100, 1, 100) })
 	t.Run("convertible bond", func(t *testing.T) { testTradePeriods(t, "sh/bond.113052", "成交量(张)", 10, 1, 10) })
 	t.Run("index", func(t *testing.T) { testTradePeriods(t, "sh.000001", "成交量(股)", 0, 10, 100) })
 }

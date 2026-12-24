@@ -9,7 +9,7 @@
 | 导出已有 K 线或分笔结果 | [export](export/README.md) | SDK 返回的行情列表、输出路径 |
 | 获取快照及查询股本、复权与历史交易日 | [Service.Fetch*](#显式获取与内存查询)、[metadata](metadata/README.md) | 直接获取需标准行情连接池，内存查询只需快照 |
 | 通过 HTTP 提供行情查询或共享元数据 | [httpserver](httpserver/README.md)、[metadata/httpclient](metadata/httpclient/README.md) | 行情服务管理自己的连接池，元数据服务使用应用提供的快照 |
-| 对接自有数据库 | [model](model/README.md)、[storage](storage/README.md)、[storagetest](storage/storagetest/README.md) | 实现并验证 `storage.BarStore`，也可直接使用 [SQLite](storage/sqlite/README.md) |
+| 对接自有数据库 | [model](model/README.md)、[storage](storage/README.md)、[storagetest](storage/storagetest/README.md) | 实现并验证 `storage.BarStore`，也可直接使用 [SQLite](storage/sqlite/README.md) 或 [MySQL](storage/mysql/README.md) |
 
 ## 本地安装与联调
 
@@ -19,7 +19,7 @@
 go get github.com/injoyai/tdx-pull@v0.0.2
 ```
 
-旧应用的导入路径及数据注意事项见[迁移指南](docs/v2-migration.md)。
+当前源码使用 tdx v2.3.0，并提供 MySQL 支持。上面的 v0.0.2 不包含这些变化，使用当前源码请按下文配置本地工作区。旧应用的导入路径及数据注意事项见[迁移指南](docs/v2-migration.md)。
 
 需要同时调试 SDK 和同步库时，假设本地的 `tdx`、`tdx-pull` 和应用模块 `app` 在同一目录下。在三个目录的上级创建本地 Go 工作区。仅验证这两个库时可省略 `./app`。
 
@@ -124,7 +124,7 @@ err := downloader.PullYear(ctx, 2025, "sz.000001")
 
 日线拉取需要支持日线分页。分钟拉取需要支持一分钟分页，指定 `EndAt` 时也可使用一分钟区间查询。周期编号 `0` 表示五分钟线。未配置所需周期时，pull 在请求该周期前返回错误，不写入该周期的数据或完成标记。
 
-市场时区由 `info.TimeZone` 提供。国内市场和当前国内期货为 `Asia/Shanghai`，港股、香港基金及港股指数为 `Asia/Hong_Kong`，美股为 `America/New_York`。国际指数跨多个地区，`Info()` 中没有统一时区和收盘边界。显式选择国际指数代码时，须为 `protocol.MarketInternationalIndex` 配置对应代码范围的更新边界。查证来源、用法及夏令时说明见 [统一接口文档](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md)。`CloseTime` 另存当地收盘边界（`HH:MM`），不含更新延迟。pull 按下面的规则判断是否需要更新，不改变行情源时间字符串。
+市场时区由 `info.TimeZone` 提供。国内市场和当前国内期货为 `Asia/Shanghai`，港股、香港基金及港股指数为 `Asia/Hong_Kong`，美股为 `America/New_York`。国际指数跨多个地区，`Info()` 中没有统一时区和收盘边界。显式选择国际指数代码时，须为 `protocol.MarketInternationalIndex` 配置对应代码范围的更新边界。查证来源、用法及夏令时说明见 [统一接口文档](https://github.com/injoyai/tdx/blob/v2.3.0/docs/unified-client.md)。`CloseTime` 另存当地收盘边界（`HH:MM`），不含更新延迟。pull 按下面的规则判断是否需要更新，不改变行情源时间字符串。
 
 ```go
 code, err := pull.ParseCode("hk/stock.00700")
@@ -158,9 +158,9 @@ fmt.Println(info.Protocol, info.Day.Category, volume)
 | 港股指数 | 4 / 成交量不可用，统一 Volume 为 0 | 8 / 成交量不可用，统一 Volume 为 0 |
 | 中证指数（62） | 4 / 百万股 | 8 / 百万股 |
 
-`Fields.Volume=false` 表示不提供成交量。需要换算数量时，`VolumeScale` 必须大于 0，倍率 1 保留解码量，倍率 100 将百股换算为股。`ToStorageVolume` 返回 `(int64,error)`，拒绝零/负倍率、负数量和溢出。港股指数 K 线保留点位，报文金额 ×1,000,000 转为原币种。注册市场的品种通过 `Instrument.Rules()` 获得量额规则。
+`Fields.Volume=false` 表示不提供成交量。`VolumeScale` 供 SDK 解码使用。统一结果、`Standard` 和 `Extended` 的成交数量已是最小单位，不能再乘倍率。港股指数 K 线保留点位，报文金额 ×1,000,000 转为原币种。注册市场的品种通过 `Instrument.Rules()` 获得量额规则。
 
-沪深北及期货按新的交易所目录写入。旧 `cn/*` 数据目录不参与当前读写。可转债历史分笔和合成分钟线 CSV 的数量列为张。可转债日线改用类型 4 后，存储单位仍为张。增量拉取只更新拉取窗口内的记录，旧类型 9 的历史数量不能通过乘除倍率恢复到十张精度。
+沪深北及期货按新的交易所目录写入。旧 `cn/*` 数据目录不参与当前读写。历史分笔和合成分钟线 CSV 的数量列按股票、沪深 ETF 和 LOF、可转债分别标注为股、份、张。可转债日线改用类型 4 后，存储单位仍为张。增量拉取只更新拉取窗口内的记录，旧类型 9 的历史数量不能通过乘除倍率恢复到十张精度。
 
 标准行情由 `GetKline*` 按代码选择解码类型。默认通过 `GetKlineMinuteUntil` 拉取一分钟线。默认保留原生首分钟，在服务中配置 `pull.SplitAuction` 后才拆分沪深北 A 股、沪深 ETF/LOF 的集合竞价。K 线与报价/分时/分笔使用各自声明的倍率，本地文件仍遵循自身协议单位。
 
@@ -266,7 +266,7 @@ cfg.OnEvent = func(e pull.Event) {
 
 事件是终态结果，状态为 `skipped/no_data/success/failed`；Fetched 是最后一次尝试主扫描返回给保存流程的行数，Saved 是该尝试成功保存的行数（含覆盖），不是净新增。最新源时间保持原字符串；重试次数由 Attempts 单独提供。所有回调串行且不得同步重入更新方法。完整字段、跳过原因和自定义 `ResultUnit` 约定见[公开契约](docs/public-contracts.md#更新与事件)。
 
-三个 Fetch 方法只获取并校验快照，不写数据库；失败返回零值快照，成功返回的 FetchedAt 表示获取完成时间。应用可直接构造查询对象，也可先显式调用 SQLite 的 ReplaceCodes、ReplaceGbbq、SaveWorkdays 保存，再发布结果。保存失败时继续保留旧查询对象。
+三个 Fetch 方法只获取并校验快照，不写数据库；失败返回零值快照，成功返回的 FetchedAt 表示获取完成时间。应用可直接构造查询对象，也可先显式调用 SQLite 或 MySQL 的 ReplaceCodes、ReplaceGbbq、SaveWorkdays 保存，再发布结果。保存失败时继续保留旧查询对象。
 
 行情同步使用 UpdateContext(ctx, must...)，Update 是 Background 的便捷入口。标准证券自动发现必须提供 ListCodes(ctx)，每轮只调用一次并固定结果；回调可从应用内存、数据库或 FetchCodes 的结果生成 model.Code 列表。板块从板块文件发现，扩展市场从 ExPool 发现。指定 Codes 时跳过代码发现。
 
@@ -306,14 +306,14 @@ Codes: []string{
 
 ## 数据与存储边界
 
-[storage/sqlite](storage/sqlite/README.md) 负责文件布局、建表、连接缓存和事务。使用 MySQL 等其他数据库时，由应用实现 `storage.BarStore`。各组件的职责和生命周期见[数据架构](docs/data-architecture.md)。
+[SQLite](storage/sqlite/README.md) 和 [MySQL](storage/mysql/README.md) 均支持日线、分钟、任务进度及元数据。使用 MySQL 时，在快速开始示例中导入 `github.com/injoyai/tdx-pull/storage/mysql` 替换 SQLite 包，并用 `mysql.New(dsn)` 打开已创建的数据库。日线按市场和品类分表，分钟再按源年份分表，见 [MySQL 表名示例](storage/mysql/README.md#行情分表)。其他存储布局由应用实现 `storage.BarStore`。各组件的职责和生命周期见[数据架构](docs/data-architecture.md)。
 
 ### 单位约定
 
 | 字段 | 单位 |
 |---|---|
 | 价格（Open/High/Low/Close） | 证券原币种或报价单位（float64） |
-| Volume | 直接使用统一 Client 的最小单位：股票为股，可转债和期货为张；缺少必要倍率时查询失败 |
+| Volume | 直接使用统一 Client 的最小单位：股票为股，沪深 ETF 和 LOF 为份，可转债和期货为张；缺少必要倍率时查询失败 |
 | Amount | *float64 原币种成交额；nil 表示未知，非 nil 的 0 表示真实零 |
 | Source（分钟线） | 空字符串=原生数据；`trade`=分笔合成，聚合结果含合成输入时保留该标记 |
 
@@ -321,7 +321,7 @@ Codes: []string{
 
 `FetchCodes` 保留未细分品种。使用内置客户端时，若 `ListCodes` 直接返回整份代码表，缺少成交量倍率的证券会导致对应行情任务报错。按周期选择拉取范围时，检查 `rules.Kline(category, protocol.KlinePage)`。当 `Fields.Volume` 为真时需要正倍率。分笔合成分钟线也需要有效的分笔换算规则，缺少倍率时年度 CSV 导出会在写文件前报错。
 
-拉取层直接保存统一 `tdx.Kline` 的时间、价格、成交量和成交额。港股主板和美股日线、分钟线随新拉取或重拉写入原币种成交额。Client 的 `Amount=nil` 在 SQLite 写入 SQL NULL。历史空值需要重拉对应日期或分钟区间。
+拉取层直接保存统一 `tdx.Kline` 的时间、价格、成交量和成交额。港股主板和美股日线、分钟线随新拉取或重拉写入原币种成交额。Client 的 `Amount=nil` 在 SQLite 和 MySQL 中均写入 SQL NULL。历史空值需要重拉对应日期或分钟区间。
 
 周期合并仅在全部组成记录的 Amount 都已知时求和，任一记录为 nil 则合计为 nil；真实零仍是有效金额。聚合不修改输入金额，价格和金额都不做汇率换算。SQLite 使用新 `source-time-v2` 目录，旧 `source-time-v1` 不兼容；通过显式导入保留的旧数据中，多余的旧 `TradingDate` / `AmountUnknown` 列不再映射，新库不创建它们，不自动删列或修改历史值。旧库中既有 0 仍读为非 nil 的 0，不从历史值猜测其有效性；曾自行写入非零未知金额的旧库需由调用方核对后重拉。
 
@@ -329,7 +329,7 @@ Codes: []string{
 
 默认从库内最后源时间增量拉取。空数据不删除已有行情。
 
-SQLite 和实现 `storage.DayTailStore` 的自定义存储在请求前读取最后一根日线，提交时在事务内核对完整记录。另一任务追加记录或更正同一天的量价后，旧请求提交会收到 `storage.ErrDayTailChanged`。
+SQLite、MySQL 和实现 `storage.DayTailStore` 的自定义存储在请求前读取最后一根日线，提交时在事务内核对完整记录。另一任务追加记录或更正同一天的量价后，旧请求提交会收到 `storage.ErrDayTailChanged`。
 
 SDK 按市场的 `SourceTimeZone` 和 `TimeZone` 返回当地分钟时间。美股使用纽约时间，从最后一分钟续拉。
 
@@ -337,7 +337,7 @@ SDK 按市场的 `SourceTimeZone` 和 `TimeZone` 返回当地分钟时间。美�
 
 SDK 返回交易顺序，`LatestTime` 对应本次返回的末根。存储查询按时间键升序，库内最大的时分可能早于交易末根。写入会保留本次未返回的本地记录。普通增量不会检查命中点之前的历史缺口，指定日期回补和未完成的历史年度扫描不受这一停止条件影响。
 
-SQLite 和实现 `storage.MinuteRangeStore` 的自定义存储按源年份核对所有市场的分钟快照。拉取前读取计划范围内的分钟和覆盖标记，扩展市场还会预读可能跨年的下一源年份。提交时在同一事务中核对并替换到年末，保留响应首根之前的本地分钟。若期间发生追加、更正或覆盖标记变化，该年写入返回 `storage.ErrMinuteRangeChanged`。
+SQLite、MySQL 和实现 `storage.MinuteRangeStore` 的自定义存储按源年份核对所有市场的分钟快照。拉取前读取计划范围内的分钟和覆盖标记，扩展市场还会预读可能跨年的下一源年份。提交时在同一事务中核对并替换到年末，保留响应首根之前的本地分钟。若期间发生追加、更正或覆盖标记变化，该年写入返回 `storage.ErrMinuteRangeChanged`。
 
 上述冲突会在 `Retry` 预算内重新读库、重新请求行情。超出预算后该任务报错。仅实现 `BarStore` 的后端沿用原有删尾写入，同一品种的日线、同一年分钟线需分别由调用方协调写入。直接调用 `SaveDay`、`SaveMinute` 也需要调用方协调。详见[存储契约](docs/storage.md#行情契约)。
 
@@ -374,9 +374,9 @@ cfg.MinuteSteps = map[protocol.MarketID][]pull.MinuteStep{
 
 重复回补历史日时，若 09:30 由分笔合成且本次 09:31 与本地原生记录完全一致，可以保留这对记录。整日已核验且分钟齐全时直接复用，缺少核验标记时仍须重新核对日线与分笔。原生首分钟的价格、量或金额变化时仍会报告竞价冲突。
 
-启用补线后，服务逐日处理原生分钟。按上述顺序配置时，先用 [tdx.SplitAuction](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#竞价拆分) 拆竞价，再结合本地快照和原生记录检查缺口，按需用历史分笔补线。自定义函数的 `day.Trades()` 与两个内置步骤共用同一证券当日的一次分笔查询（可能有多页），不跨日或重试缓存。原生查询或拆竞价请求失败时返回错误。自定义函数报错时停止后续步骤，不提交该年度批次。放在补线之后的函数可检查合并结果，成交量和时间已锁定。历史日线还能发现整日缺失的日期。合并后仍保留的未核验合成日也会复核。
+启用补线后，服务逐日处理原生分钟。按上述顺序配置时，先用 [tdx.SplitAuction](https://github.com/injoyai/tdx/blob/v2.3.0/docs/unified-client.md#竞价拆分) 拆竞价，再结合本地快照和原生记录检查缺口，按需用历史分笔补线。自定义函数的 `day.Trades()` 与两个内置步骤共用同一证券当日的一次分笔查询（可能有多页），不跨日或重试缓存。原生查询或拆竞价请求失败时返回错误。自定义函数报错时停止后续步骤，不提交该年度批次。放在补线之后的函数可检查合并结果，成交量和时间已锁定。历史日线还能发现整日缺失的日期。合并后仍保留的未核验合成日也会复核。
 
-交易日来自同一品种可获取的日线，成交量为零的日期不会为补线请求分笔，因此不依赖调用方一定开启日线落库或配置交易日历。通过 `GetHistoryTradeDay` 获取分笔，先核对响应和每条统一分笔的 `Date` 与请求日一致，再由 `protocol.Trades.CheckedMinutes` 校验盘中量并合成盘中 241 根。标准分笔的原始 `Time` 只含 `HH:MM`，补线按原始时分稳定排序，不做时区转换。历史分笔 CSV 通过 `TradeResp.StandardDayTrades(date)` 核对日期后逐日合成。自定义标准市场须声明兼容该钟面的交易时段和有效量价规则。补线按分笔倍率计算业务量和金额，再按分钟倍率还原分钟协议量。若无法整除，补线报错，该年不推进补线覆盖。入库按分钟倍率换回业务量，金额直接取合成结果。集合竞价标为 09:30，09:30 的成交归入 09:31，13:00 归入 13:01。当日首笔有效成交之前的空分钟四价为 0，表示尚无已知价格。此后的空分钟沿用上一根收盘价。两种空分钟的成交量和成交额均为零。15:05–15:30 的分笔保留在原始分笔和分笔 CSV 中。盘中分笔合计须与日线成交量相符，比较采用日线协议 float32 手数精度，分钟记录保留实际股数。只有加上盘后量才能对上日线时，保留缺口并报告该日。
+交易日来自同一品种可获取的日线，成交量为零的日期不会为补线请求分笔，因此不依赖调用方一定开启日线落库或配置交易日历。通过 `GetHistoryTradeDay` 获取分笔，先核对响应和每条统一分笔的 `Date` 与请求日一致，再由 `protocol.Trades.CheckedMinutes` 校验盘中量并合成盘中 241 根。标准分笔的原始 `Time` 只含 `HH:MM`，补线按原始时分稳定排序，不做时区转换。历史分笔 CSV 通过 `TradeResp.StandardDayTrades(date)` 核对日期后逐日合成。自定义标准市场须声明兼容该钟面的交易时段和有效量价规则。SDK 已将分笔成交量解码为股、份或张。补线和 CSV 直接使用合成量额，保留不足一手的数量。集合竞价标为 09:30，09:30 的成交归入 09:31，13:00 归入 13:01。当日首笔有效成交之前的空分钟四价为 0，表示尚无已知价格。此后的空分钟沿用上一根收盘价。两种空分钟的成交量和成交额均为零。15:05–15:30 的分笔保留在原始分笔和分笔 CSV 中。盘中分笔合计须与日线成交量相符，比较采用日线协议 float32 手数精度，分钟记录保留实际股数。只有加上盘后量才能对上日线时，保留缺口并报告该日。
 
 这些是近似分钟线，不能保证高低价、成交额与原生分钟线一致，也无法从数据本身证明服务器未漏分笔。数据写入 `KlineMinute.Source="trade"`，原生来源为空字符串。合并时保留已有原生记录，本次返回的原生数据可覆盖合成值，重查成功的分笔可更新旧合成值。普通写入改变已核验的分钟记录时，在删尾重插的同一事务内截短分笔覆盖。
 
@@ -410,7 +410,7 @@ cfg.MinuteSteps = map[protocol.MarketID][]pull.MinuteStep{
 
 ### 执行与资源释放
 
-同一个 `Service.Update` 中，港股、港股指数、美股和期货共享 `ExClient.GetInstruments()` 返回的可读品种列表，再各自过滤市场代码。SDK 负责协议分页和[报告总数与实读数的尾部核验](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#扩展品种发现)。成功的空列表也仅缓存到本轮结束，失败不缓存。下一轮更新重新查询，不跨 Service 或连接池共享。同一轮并发发现共用在途结果，等待可响应本轮 context 取消；发现失败后后续调用可重试。状态锁不覆盖连接池等待或协议请求；独立查询捕获自己的 context，其迟到结果不会发布到后来的更新轮次。在 `Update` 之外调用 `Service.GetInstruments()` 时重新查询；返回切片可修改，不影响其他市场的快照。同一个 Service 的并发 `Update` 调用顺序执行，仍按市场完成标记去重。
+同一个 `Service.Update` 中，港股、港股指数、美股和期货共享 `ExClient.GetInstruments()` 返回的可读品种列表，再各自过滤市场代码。SDK 负责协议分页和[报告总数与实读数的尾部核验](https://github.com/injoyai/tdx/blob/v2.3.0/docs/unified-client.md#扩展品种发现)。成功的空列表也仅缓存到本轮结束，失败不缓存。下一轮更新重新查询，不跨 Service 或连接池共享。同一轮并发发现共用在途结果，等待可响应本轮 context 取消；发现失败后后续调用可重试。状态锁不覆盖连接池等待或协议请求；独立查询捕获自己的 context，其迟到结果不会发布到后来的更新轮次。在 `Update` 之外调用 `Service.GetInstruments()` 时重新查询；返回切片可修改，不影响其他市场的快照。同一个 Service 的并发 `Update` 调用顺序执行，仍按市场完成标记去重。
 
 `Update(must ...bool)` 同步执行一次拉取，等待所有已调度任务结束后返回；不再接受 `context.Context`。
 超时、连接中断等瞬时错误，以及日线尾记录、分钟范围快照或分钟中间件版本冲突，按 `Retry` 配置重试。自定义错误可实现 `Temporary() bool` 并返回 true。配置、数据校验等其他错误直接返回。退避初始为 RetryDelay，默认五秒，倍增至最多三十秒；等待可取消。耗尽后返回错误，该市场不会标记完成。
@@ -492,7 +492,7 @@ m5Aligned, err := pull.MinuteToSessions(instrument, ms, 5, []pull.TradingSession
 
 ### 复用 7727 日线和分钟 K 线
 
-单个扩展品类可用 `protocol.NewMarket` 创建。多个品类共用简称时，在启动时通过 `protocol.Register(markets...)` 一次注册，见[共享路由示例](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#多个品类共用一条路由)。下面的市场号、代码规则和倍率用于演示，接入时填入已确认的市场参数。
+单个扩展品类可用 `protocol.NewMarket` 创建。多个品类共用简称时，在启动时通过 `protocol.Register(markets...)` 一次注册，见[共享路由示例](https://github.com/injoyai/tdx/blob/v2.3.0/docs/unified-client.md#多个品类共用一条路由)。下面的市场号、代码规则和倍率用于演示，接入时填入已确认的市场参数。
 
 ```go
 m, err := protocol.NewMarket(protocol.MarketDef{
@@ -528,9 +528,9 @@ return s.UpdateContext(ctx)
 
 每个市场默认使用对象声明的时区、收盘时间和 [pull 默认延迟](#收盘后更新)。`Config.Schedules` 的键必须与实际拉取任务的 `Unit.Name()` 完全一致。深圳股票使用 `sz`，传 `sz/stock` 会在构造时返回错误。港股基金有独立路由，使用 `hk/fund`。跨时区市场可省略默认调度，由应用提供覆盖项。
 
-`CodePattern` 匹配完整代码，代码保留大小写且最多 9 字节。量或额倍率为 0 时该字段不可用。也可用 `AmountScale` 同时声明日线和分钟线的成交额倍率。同一源日期内的分钟记录可能跨午夜时，设置 `MarketDef.MinuteClockWrap=true`。更复杂的路由和数据规则见 [统一 Client](https://github.com/injoyai/tdx/blob/v2.0.5-beta.2/docs/unified-client.md#注册行情市场)。
+`CodePattern` 匹配完整代码，代码保留大小写且最多 9 字节。量或额倍率为 0 时该字段不可用。也可用 `AmountScale` 同时声明日线和分钟线的成交额倍率。同一源日期内的分钟记录可能跨午夜时，设置 `MarketDef.MinuteClockWrap=true`。更复杂的路由和数据规则见 [统一 Client](https://github.com/injoyai/tdx/blob/v2.3.0/docs/unified-client.md#注册行情市场)。
 
-市场定义绑定数据集的历史行情和覆盖记录。SQLite 每条路由只接受一个绑定。首次绑定写入失败可重试，已有绑定须与当前定义指纹一致。[定义标识](docs/v2-migration.md#自定义市场的数据绑定)按匹配顺序记录各对象的代码模式、量价配置和跨午夜规则。参与行情时间换算的时区由市场统一声明。
+市场定义绑定数据集的历史行情和覆盖记录。SQLite 和 MySQL 每条路由只接受一个绑定。首次绑定写入失败可重试，已有绑定须与当前定义指纹一致。[定义标识](docs/v2-migration.md#自定义市场的数据绑定)按匹配顺序记录各对象的代码模式、量价配置和跨午夜规则。参与行情时间换算的时区由市场统一声明。
 
 自行实现 `protocol.Market` 时，`Rules` 在注册时接收空代码，在查询时接收实际代码，两次返回的品类和竞价能力须一致。改变代码归属或量价口径须同步更新同一简称下各对象的 `MarketSpec.Version`。绑定不符时先核对受影响的数据，再选择独立数据集或显式重建，见[自定义市场定义变更](docs/v2-migration.md#自定义市场定义变更)。
 

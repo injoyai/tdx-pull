@@ -223,9 +223,9 @@ func (p *Trade) PullYear(ctx context.Context, year int, code string) (err error)
 		ks := bars[period]
 		rows := make([]tdx.Kline, 0, len(ks))
 		for _, k := range ks {
-			volume, amount := tradeBarValues(k, info.Trade)
+			amount := k.Amount
 			rows = append(rows, tdx.Kline{Time: k.Time.Format(protocol.TimeLayout), Open: k.Open, High: k.High,
-				Low: k.Low, Close: k.Close, Volume: volume, Amount: &amount})
+				Low: k.Low, Close: k.Close, Volume: k.Volume, Amount: &amount})
 		}
 		if err := export.KlinesToCSV(staged(period), code, name, rows); err != nil {
 			return err
@@ -305,15 +305,4 @@ func (p *Trade) coversYear(year int, now time.Time) bool {
 		}
 	}
 	return true
-}
-
-// Trades.Klines 保留原始分笔量，金额按每手百股计算。仅 CSV 使用此换算，补线由 CheckedMinutes 计算金额。
-func tradeBarValues(k *protocol.Kline, rule protocol.TickRule) (volume int64, amount float64) {
-	if rule.Fields.Volume {
-		volume = k.Volume * rule.VolumeScale
-	}
-	if rule.Fields.Amount {
-		return volume, float64(k.Volume) * float64(rule.AmountScale)
-	}
-	return volume, k.Amount * (float64(rule.VolumeScale) / protocol.SharesPerLot)
 }

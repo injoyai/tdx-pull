@@ -12,6 +12,7 @@ import (
 
 	"github.com/injoyai/tdx-pull/model"
 	"github.com/injoyai/tdx-pull/storage"
+	"github.com/injoyai/tdx-pull/storage/internal/barwrite"
 	"github.com/injoyai/tdx/v2/protocol"
 	"xorm.io/xorm"
 )
@@ -196,23 +197,8 @@ func (s *PullStore) saveDay(code model.Code, from string, previous *model.KlineD
 	if len(ks) == 0 {
 		return nil
 	}
-	if err := model.ValidateDays(from, ks); err != nil {
+	if err := barwrite.ValidateDays(from, previous, ks, checkTail); err != nil {
 		return err
-	}
-	if checkTail {
-		if previous != nil {
-			if err := model.ValidateSourceTime(previous.Time, time.DateOnly); err != nil {
-				return err
-			}
-			if from < previous.Time {
-				return fmt.Errorf("sqlite: 日线替换起点 %s 早于快照末日 %s", from, previous.Time)
-			}
-		}
-		for _, row := range ks {
-			if row.Time < from {
-				return fmt.Errorf("sqlite: 日线 %s 早于替换起点 %s", row.Time, from)
-			}
-		}
 	}
 	db, release, err := s.openDay(code)
 	if err != nil {
@@ -235,7 +221,7 @@ func (s *PullStore) saveDay(code model.Code, from string, previous *model.KlineD
 
 // SaveMinute 原子保存分钟数据及仍然有效的分笔覆盖标记。
 func (s *PullStore) SaveMinute(code model.Code, year int, from string, ks []*model.KlineMinute, coverage *model.MinuteCoverage) error {
-	return s.saveMinutes(code, year, storage.MinuteRange{From: from, Rows: ks, Coverage: coverage})
+	return s.saveMinutes(code, year, storage.MinuteRange{From: from, Rows: ks, Coverage: coverage}, false)
 }
 
 // ReplaceMinuteRange 在同一事务内核对快照并替换指定范围。
@@ -243,56 +229,29 @@ func (s *PullStore) ReplaceMinuteRange(code model.Code, year int, batch storage.
 	if len(batch.Rows) == 0 {
 		return nil
 	}
-	if err := model.ValidateTimeRange(batch.From, batch.Before, protocol.TimeLayout); err != nil {
-		return err
-	}
-	if batch.From < fmt.Sprintf("%04d-01-01 00:00", year) || batch.Before <= batch.From ||
-		(year < 9999 && batch.Before > fmt.Sprintf("%04d-01-01 00:00", year+1)) {
-		return fmt.Errorf("sqlite: 年份 %d 的分钟替换范围无效 %s..%s", year, batch.From, batch.Before)
-	}
-	if c := batch.Coverage; c != nil {
-		if err := model.ValidateTimeRange(c.From, c.Through, protocol.TimeLayout); err != nil {
-			return err
-		}
-		if c.TradeFallback {
-			if c.From < batch.From || c.Through > batch.Before || c.Through <= c.From {
-				return fmt.Errorf("sqlite: 核验覆盖超出分钟替换范围 %s..%s", batch.From, batch.Before)
-			}
-		} else if c.From != batch.From || c.Through != "" || c.IntradayVolumeChecked ||
-			batch.Before != fmt.Sprintf("%04d-01-01 00:00", year+1) {
-			return fmt.Errorf("sqlite: 原生扫描完成标记须覆盖从替换起点至年末的范围")
-		}
-	}
-	if err := model.ValidateMinutes(year, batch.From, batch.Previous); err != nil {
-		return err
-	}
-	for _, row := range batch.Previous {
-		if row.Time < batch.From || row.Time >= batch.Before {
-			return fmt.Errorf("sqlite: 快照分钟 %s 超出替换范围 %s..%s", row.Time, batch.From, batch.Before)
-		}
-	}
-	return s.saveMinutes(code, year, batch)
+	return s.saveMinutes(code, year, batch, true)
 }
 
-func (s *PullStore) saveMinutes(code model.Code, year int, batch storage.MinuteRange) error {
+func (s *PullStore) saveMinutes(code model.Code, year int, batch storage.MinuteRange, check bool) error {
 	if err := validateMinuteCode(code, year); err != nil {
 		return err
 	}
 	if len(batch.Rows) == 0 {
 		return nil
 	}
-	if err := model.ValidateMinutes(year, batch.From, batch.Rows); err != nil {
-		return err
-	}
-	if batch.Before != "" {
-		for _, row := range batch.Rows {
-			if row.Time < batch.From || row.Time >= batch.Before {
-				return fmt.Errorf("sqlite: 分钟 %s 超出替换范围 %s..%s", row.Time, batch.From, batch.Before)
-			}
-		}
-	} else if batch.Coverage != nil {
-		if err := model.ValidateTimeRange(batch.Coverage.From, "", protocol.TimeLayout); err != nil {
+	if check {
+		if err := barwrite.ValidateMinutes(year, batch, true); err != nil {
 			return err
+		}
+	} else {
+		// 旧库的普通删尾允许只带 From 的历史分笔标记。
+		if err := model.ValidateMinutes(year, batch.From, batch.Rows); err != nil {
+			return err
+		}
+		if batch.Coverage != nil {
+			if err := model.ValidateTimeRange(batch.Coverage.From, "", protocol.TimeLayout); err != nil {
+				return err
+			}
 		}
 	}
 	db, release, err := s.openMinute(code, year)

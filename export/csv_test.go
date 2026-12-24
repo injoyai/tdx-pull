@@ -33,6 +33,18 @@ func TestCSVContracts(t *testing.T) {
 			{"日期", "时间", "价格(元)", "成交量(股)", "成交额(元)", "方向(0买,1卖,2中性)"},
 			{"2026-01-05", "09:31", "10.5", "200", "2100", "1"},
 		}},
+		{"ETF", func(path string) error {
+			return KlinesToCSV(path, "510300", "", []tdx.Kline{{Time: "2026-01-05", Volume: 123}})
+		}, [][]string{
+			{"日期", "时间", "代码", "名称", "开盘(元)", "最高(元)", "最低(元)", "收盘(元)", "成交量(份)", "成交额(元)"},
+			{"2026-01-05", "", "510300", "", "0", "0", "0", "0", "123", ""},
+		}},
+		{"LOF", func(path string) error {
+			return TradesToCSVForCode(path, "161725", []tdx.Trade{{Time: "09:31:00", Volume: 123}})
+		}, [][]string{
+			{"日期", "时间", "价格(元)", "成交量(份)", "成交额(元)", "方向(0买,1卖,2中性)"},
+			{"", "09:31", "", "123", "", "2"},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "nested", tc.name+".csv")

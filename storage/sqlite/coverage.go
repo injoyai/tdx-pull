@@ -1,10 +1,9 @@
 package sqlite
 
 import (
-	"slices"
-
 	"github.com/injoyai/tdx-pull/model"
 	"github.com/injoyai/tdx-pull/storage"
+	"github.com/injoyai/tdx-pull/storage/internal/barwrite"
 	"xorm.io/xorm"
 )
 
@@ -38,7 +37,7 @@ func (c coverageRecord) coverage() *model.MinuteCoverage {
 }
 
 func saveMinuteRows(db *xorm.Engine, batch storage.MinuteRange) error {
-	writeFrom, before, ks, coverage := batch.From, batch.Before, batch.Rows, batch.Coverage
+	before, coverage := batch.Before, batch.Coverage
 	if coverage != nil || before != "" {
 		if err := db.Sync2(new(coverageRecord)); err != nil {
 			return err
@@ -65,49 +64,32 @@ func saveMinuteRows(db *xorm.Engine, batch storage.MinuteRange) error {
 		if err != nil {
 			return err
 		}
-		if before != "" {
-			if err := checkMinuteSnapshot(session, batch, old, has); err != nil {
-				return err
-			}
+		var previous *model.MinuteCoverage
+		if has {
+			previous = old.coverage()
 		}
-		keptThrough := old.Through
-		if has && old.TradeFallback {
-			affected := writeFrom
-			for _, row := range ks {
-				affected = min(affected, row.Time)
-			}
-			if coverage != nil {
-				// 已重新核验整个交集时，原标记中此次未替换的后段仍有效。
-				if before == "" || coverage.From > affected || coverage.Through < min(before, old.Through) {
-					keptThrough = min(keptThrough, affected)
-				}
-			} else if affected < old.Through {
-				keptThrough, err = unchangedMinuteThrough(session, old, affected, writeFrom, before, ks)
-				if err != nil {
-					return err
-				}
-			}
+		next, err := barwrite.Reconcile(previous, batch, func(from, before string) ([]*model.KlineMinute, error) {
+			var rows []*model.KlineMinute
+			err := session.Where("Time >= ? AND Time < ?", from, before).Asc("Time").Find(&rows)
+			return rows, err
+		})
+		if err != nil {
+			return err
 		}
 		if err := writeMin(session, batch); err != nil {
 			return err
 		}
 		if coverage == nil {
 			switch {
-			case keptThrough == old.Through:
+			case !has || next != nil && next.Through == old.Through:
 				return nil
-			case keptThrough <= old.From:
+			case next == nil:
 				_, err := session.ID(1).Delete(new(coverageRecord))
 				return err
 			default:
-				_, err := session.ID(1).Cols("Through").Update(&coverageRecord{Through: keptThrough})
+				_, err := session.ID(1).Cols("Through").Update(&coverageRecord{Through: next.Through})
 				return err
 			}
-		}
-		next := *coverage
-		if has && old.TradeFallback == next.TradeFallback && old.MergedVolumeChecked == next.IntradayVolumeChecked &&
-			(!next.TradeFallback || (old.From < keptThrough && keptThrough >= next.From && next.Through >= old.From)) {
-			next.From = min(old.From, next.From)
-			next.Through = max(keptThrough, next.Through)
 		}
 		if _, err := session.Table("minuteCoverage").ID(1).Delete(new(coverageRecord)); err != nil {
 			return err
@@ -118,56 +100,4 @@ func saveMinuteRows(db *xorm.Engine, batch storage.MinuteRange) error {
 		})
 		return err
 	})
-}
-
-func checkMinuteSnapshot(session *xorm.Session, batch storage.MinuteRange, old coverageRecord, has bool) error {
-	if (batch.PreviousCoverage != nil) != has || (has && *batch.PreviousCoverage != *old.coverage()) {
-		return storage.ErrMinuteRangeChanged
-	}
-	var rows []*model.KlineMinute
-	if err := session.Where("Time >= ? AND Time < ?", batch.From, batch.Before).Asc("Time").Find(&rows); err != nil {
-		return err
-	}
-	if !slices.EqualFunc(rows, batch.Previous, sameMinute) {
-		return storage.ErrMinuteRangeChanged
-	}
-	return nil
-}
-
-// unchangedMinuteThrough 比较旧标记内受影响的记录。原样重写时保留核验，
-// 更改、删除和新增都会截断核验范围。
-func unchangedMinuteThrough(session *xorm.Session, old coverageRecord, affected, writeFrom, before string, rows []*model.KlineMinute) (string, error) {
-	start := max(old.From, affected)
-	end := old.Through
-	if before != "" {
-		end = min(end, before)
-	}
-	var stored []*model.KlineMinute
-	if err := session.Where("Time >= ? AND Time < ?", start, end).Find(&stored); err != nil {
-		return "", err
-	}
-	incoming := make(map[string]*model.KlineMinute)
-	for _, row := range rows {
-		if row.Time >= start && row.Time < end {
-			incoming[row.Time] = row
-		}
-	}
-	through := old.Through
-	for _, row := range stored {
-		replacement := incoming[row.Time]
-		if (replacement == nil && row.Time >= writeFrom) || (replacement != nil && !sameMinute(row, replacement)) {
-			through = min(through, row.Time)
-		}
-		delete(incoming, row.Time)
-	}
-	for at := range incoming {
-		through = min(through, at)
-	}
-	return through, nil
-}
-
-func sameMinute(a, b *model.KlineMinute) bool {
-	left, right := *a, *b
-	left.Amount, right.Amount = nil, nil
-	return left == right && (a.Amount == b.Amount || (a.Amount != nil && b.Amount != nil && *a.Amount == *b.Amount))
 }

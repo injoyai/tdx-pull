@@ -234,10 +234,10 @@ func TestHTTPTradeTimes(t *testing.T) {
 		date string
 		want string
 	}{
-		{"/trade?code=sz.000001&start=0&count=1", "", `{"Time":"09:30","Price":10,"Volume":1,"Status":1,"Number":3}`},
-		{"/trade/all?code=sz.000001", "", `{"Time":"09:30","Price":10,"Volume":1,"Status":1,"Number":3}`},
-		{"/trade/history?code=sz.000001&date=20261009&start=0&count=1", "20261009", `{"Time":"09:30","Price":10,"Volume":1,"Status":1,"Number":0}`},
-		{"/trade/history/day?code=sz.000001&date=20261009", "20261009", `{"Time":"09:30","Price":10,"Volume":1,"Status":1,"Number":0}`},
+		{"/trade?code=sz.000001&start=0&count=1", "", `{"Time":"09:30","Price":10,"Volume":100,"Amount":1000,"Status":1,"Number":3}`},
+		{"/trade/all?code=sz.000001", "", `{"Time":"09:30","Price":10,"Volume":100,"Amount":1000,"Status":1,"Number":3}`},
+		{"/trade/history?code=sz.000001&date=20261009&start=0&count=1", "20261009", `{"Time":"09:30","Price":10,"Volume":100,"Amount":1000,"Status":1,"Number":0}`},
+		{"/trade/history/day?code=sz.000001&date=20261009", "20261009", `{"Time":"09:30","Price":10,"Volume":100,"Amount":1000,"Status":1,"Number":0}`},
 	} {
 		got := httpData[struct {
 			Date string
@@ -277,7 +277,7 @@ func TestUnifiedHTTPQueries(t *testing.T) {
 			}
 			row := r.List[0]
 			if code == "sz.000001" {
-				if row.Price == nil || *row.Price != 10 || row.Standard.Price != 10 || row.Volume != 100 || row.Standard.Volume != 1 {
+				if row.Price == nil || *row.Price != 10 || row.Standard.Price != 10 || row.Volume != 100 || row.Standard.Volume != 100 || row.Standard.Amount != 1000 {
 					t.Fatal(row)
 				}
 			} else if row.Price == nil || *row.Price != 10 || row.Extended.Price != 10000 {
@@ -301,7 +301,7 @@ func TestUnifiedHTTPQueries(t *testing.T) {
 	}
 	row := r.List[0]
 	if row.Close != 10 || row.Volume != 45600 || row.Amount == nil || *row.Amount != 456000 ||
-		row.Extended == nil || row.Extended.Position != math.Float32bits(456000) || row.Extended.Trade != 456 || row.Extended.Price != 9 {
+		row.Extended == nil || row.Extended.Position != math.Float32bits(456000) || row.Extended.Trade != 45600 || row.Extended.Amount != 456000 || row.Extended.Price != 9 {
 		t.Fatal(row)
 	}
 }

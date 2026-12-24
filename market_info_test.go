@@ -91,8 +91,8 @@ func TestStandardIndexDayAndMinuteVolume(t *testing.T) {
 			t.Fatal(bars, err)
 		}
 		if protocol.IsIntraday(spec.Category) {
-			// 分钟线保留原始金额槽位，成交量配置禁止把它转成股数。
-			if bars.List[0].Volume != 123400 || info.HasKlineVolume(spec.Category) {
+			// 原始量槽只用于核对报文，指数分钟成交量不可用。
+			if bars.List[0].WireVolume() != 123400 || bars.List[0].Volume != 0 || info.HasKlineVolume(spec.Category) {
 				t.Fatalf("category %d: unexpected minute volume %d, config %+v", spec.Category, bars.List[0].Volume, spec)
 			}
 			if _, err := spec.ToStorageVolume(bars.List[0].Volume); err == nil {
@@ -101,7 +101,7 @@ func TestStandardIndexDayAndMinuteVolume(t *testing.T) {
 			continue
 		}
 		const want = 1_234_000_000
-		if got, err := spec.ToStorageVolume(bars.List[0].Volume); err != nil || got != want {
+		if got := bars.List[0].Volume; got != want {
 			t.Fatalf("category %d: stored volume %d, want %d", spec.Category, got, want)
 		}
 	}
@@ -131,15 +131,12 @@ func TestHKDailyCapturedVolume(t *testing.T) {
 		if len(bars) == 5 {
 			latest = bars[4]
 			for i, bar := range bars {
-				got, err := info.Day.ToStorageVolume(int64(bar.Trade))
-				if err != nil {
-					t.Fatal(err)
-				}
+				got := bar.Trade
 				if delta := got - shares[i]; delta < -50 || delta > 50 {
 					t.Fatalf("%s: %d shares, independent source %d", bar.Datetime, got, shares[i])
 				}
 			}
-		} else if volume, err := info.Day.ToStorageVolume(int64(bars[0].Trade)); err != nil || bars[0] != latest || volume != 20422500 {
+		} else if bars[0] != latest || bars[0].Trade != 20422500 {
 			t.Fatal("single-record volume differs from multi-record volume", bars)
 		}
 	}

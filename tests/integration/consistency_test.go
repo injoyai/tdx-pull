@@ -257,7 +257,7 @@ func TestSQLiteOvernightMinuteAggregation(t *testing.T) {
 
 func TestConsistencyMinuteAggregation(t *testing.T) {
 	// 前五分钟无已知价格，第二组只有一笔成交，第三组沿用成交价。
-	bars, err := (protocol.Trades{{Time: "09:37", Price: 10, Volume: 1, Number: 2}}).Klines("20260105")
+	bars, err := (protocol.Trades{{Time: "09:37", Price: 10, Volume: 100, Amount: 1000, Number: 2}}).Klines("20260105")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestConsistencyMinuteAggregation(t *testing.T) {
 	for _, k := range bars {
 		minutes = append(minutes, &model.KlineMinute{
 			Time: k.Time.Format(protocol.TimeLayout), Open: k.Open, High: k.High, Low: k.Low, Close: k.Close,
-			Volume: protocol.ToShares(k.Volume), Amount: &k.Amount, Source: model.MinuteSourceTrade,
+			Volume: k.Volume, Amount: &k.Amount, Source: model.MinuteSourceTrade,
 		})
 	}
 	grid, err := bars.Merge241(5)
@@ -289,7 +289,7 @@ func TestConsistencyMinuteAggregation(t *testing.T) {
 		}
 		for _, m := range []*model.KlineMinute{period[i], sessions[i]} {
 			if m.Time != k.Time.Format(protocol.TimeLayout) || m.Open != k.Open || m.High != k.High || m.Low != k.Low || m.Close != k.Close ||
-				m.Volume != protocol.ToShares(k.Volume) || m.Amount == nil || *m.Amount != k.Amount || m.Source != model.MinuteSourceTrade {
+				m.Volume != k.Volume || m.Amount == nil || *m.Amount != k.Amount || m.Source != model.MinuteSourceTrade {
 				t.Fatalf("group %d: protocol=%+v pull=%+v", i, k, m)
 			}
 		}

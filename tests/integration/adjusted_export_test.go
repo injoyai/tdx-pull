@@ -26,7 +26,7 @@ func (c *adjustedIndexClient) GetKlineDayAll(string) (*tdx.KlineResp, error) {
 	return &tdx.KlineResp{Instrument: protocol.Instrument{Exchange: protocol.ExchangeSH, Code: "000001"}, List: []tdx.Kline{{Time: k.Time.Format("2006-01-02"), Volume: k.Volume, Standard: k}}}, nil
 }
 
-func TestAdjustedIndexExportsAndIndicatorsUseLots(t *testing.T) {
+func TestAdjustedIndexExportsAndIndicatorsUseShares(t *testing.T) {
 	raw := &protocol.Kline{Time: consistencyDay(19), Open: 10.8, High: 10.8, Low: 10.8, Close: 10.8, Volume: 20000, Amount: 216000}
 	g, err := metadata.NewGbbq(nil)
 	if err != nil {
@@ -42,7 +42,7 @@ func TestAdjustedIndexExportsAndIndicatorsUseLots(t *testing.T) {
 			t.Fatal(err)
 		}
 		ks = adjust("sh.000001", ks)
-		if ks[0].Volume != 200 || raw.Volume != 20000 || ks.VWAP() != 10.8 {
+		if ks[0].Volume != 20000 || raw.Volume != 20000 || ks.VWAP() != 10.8 {
 			t.Fatal("index units changed", ks[0], raw, ks.VWAP())
 		}
 		path := filepath.Join(t.TempDir(), "index.csv")
@@ -50,7 +50,7 @@ func TestAdjustedIndexExportsAndIndicatorsUseLots(t *testing.T) {
 		for _, k := range ks {
 			amount := k.Amount
 			rowsToExport = append(rowsToExport, tdx.Kline{Time: k.Time.Format(protocol.TimeLayout), Open: k.Open,
-				High: k.High, Low: k.Low, Close: k.Close, Volume: protocol.ToShares(k.Volume), Amount: &amount})
+				High: k.High, Low: k.Low, Close: k.Close, Volume: k.Volume, Amount: &amount})
 		}
 		if err := export.KlinesToCSV(path, "sh.000001", "index", rowsToExport); err != nil {
 			t.Fatal(err)
