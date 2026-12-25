@@ -1,12 +1,12 @@
 # 从 tdx SDK 迁移到 tdx-pull
 
-模块路径为 `github.com/injoyai/tdx-pull`，根包名为 `pull`。按[本地安装与联调](../README.md#本地安装与联调)安装 `v0.1.0`，或通过 Go 工作区联调本地源码。
+模块路径为 `github.com/injoyai/tdx-pull`，根包名为 `pull`。按[本地安装与联调](../README.md#本地安装与联调)安装 `v0.2.0`，或通过 Go 工作区联调本地源码。
 
 ## 从 v0.1.0 升级
 
-当前源码调整了以下公开入口，未保留旧名称。升级时同步修改应用和测试的导入及调用。现有行情表、更新标记、分钟覆盖和 CSV 文件无需转换。
+v0.2.0 调整了以下公开入口，未保留旧名称。升级时同步修改应用和测试的导入及调用。现有行情表、更新标记、分钟覆盖和 CSV 文件无需转换。
 
-| v0.1.0 调用 | 当前调用 |
+| v0.1.0 调用 | v0.2.0 调用 |
 | --- | --- |
 | `pull.DayToPeriod`、`pull.MinuteToPeriod` | `aggregate.DayToPeriod`、`aggregate.MinuteToPeriod` |
 | `pull.DayToCalendar`、`pull.CalendarPeriod` 及其四个周期常量 | 改用 `aggregate` 包中的同名函数、类型和常量 |
@@ -26,7 +26,7 @@
 
 ### 移除 HTTP 服务和客户端
 
-**破坏性变更**。与 v0.1.0 相比，当前源码移除了 `github.com/injoyai/tdx-pull/httpserver` 和 `github.com/injoyai/tdx-pull/metadata/httpclient`。仍导入这两个包的程序无法直接编译。需要继续运行原服务时，可暂时保留 v0.1.0，待调用方迁移后再升级。
+**破坏性变更**。v0.2.0 移除了 `github.com/injoyai/tdx-pull/httpserver` 和 `github.com/injoyai/tdx-pull/metadata/httpclient`。仍导入这两个包的程序无法直接编译。需要继续运行原服务时，可暂时保留 v0.1.0，待调用方迁移后再升级。
 
 - 应用可直接通过 [tdx SDK](https://github.com/injoyai/tdx) 查询远端行情。
 - 原 `CodesHandler` 和元数据客户端的使用者可从存储加载快照，或调用 `Service.FetchCodes`、`Service.FetchGbbq` 获取快照，再用 [metadata](../metadata/README.md) 构造查询对象。

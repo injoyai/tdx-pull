@@ -19,12 +19,12 @@
 需要 Go 1.25 或更高版本。在应用模块目录安装公开发布版。
 
 ```bash
-go get github.com/injoyai/tdx-pull@v0.1.0
+go get github.com/injoyai/tdx-pull@v0.2.0
 ```
 
-v0.1.0 使用 tdx v2.3.0，新增 [MySQL 存储](storage/mysql/README.md)。升级前请查看[迁移指南](docs/v2-migration.md#升级至-tdx-v230)，了解分笔及 K 线字段的量额单位变化。
+v0.2.0 使用 tdx v2.3.0，支持日线和分钟线[指定区间回补](#指定回补区间)，也可以用 `InsertOnly` 只补缺失记录。
 
-**当前源码与 v0.1.0 存在不兼容变更。** 下文示例使用当前源码。聚合、分笔导出和行情读写的调用方式已调整，HTTP 服务及客户端已移除。升级前请查看[迁移说明](docs/v2-migration.md#从-v010-升级)。
+**从 v0.1.0 升级需要调整调用代码。** 聚合、分笔导出和行情读写的入口已调整，HTTP 服务及客户端已移除。请先查看[迁移说明](docs/v2-migration.md#从-v010-升级)。从更早版本升级时，还需核对[分笔及 K 线的量额单位](docs/v2-migration.md#升级至-tdx-v230)。
 
 需要同时调试 SDK 和同步库时，假设本地的 `tdx`、`tdx-pull` 和应用模块 `app` 在同一目录下。在三个目录的上级创建本地 Go 工作区。仅验证这两个库时可省略 `./app`。
 
