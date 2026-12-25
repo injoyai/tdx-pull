@@ -63,14 +63,14 @@ func TestPullMinutesOneScanAndRecovery(t *testing.T) {
 		data = append(data, &model.KlineMinute{Time: time.Date(y, 6, 1, 9, 31, 0, 0, time.Local).Format("2006-01-02 15:04"), Close: float64(y)})
 	}
 	// 旧历史库虽有数据，但没有完成标记，应重扫而不是从尾部继续。
-	if err := s.SaveMinute(code, 2024, "", data[:1]); err != nil {
+	if err := s.Bars().SaveMinute(code, 2024, "", data[:1]); err != nil {
 		t.Fatal(err)
 	}
 	failure := errors.New("page failed")
 	if err := pullMinutes(s, code, now, func(string) ([]*model.KlineMinute, error) { return data, failure }, nil); !errors.Is(err, failure) {
 		t.Fatal(err)
 	}
-	if done, err := s.MinuteYearComplete(code, 2024, s.Start().Format("2006-01-02 15:04")); done || err != nil {
+	if done, err := s.Bars().MinuteYearComplete(code, 2024, s.Start().Format("2006-01-02 15:04")); done || err != nil {
 		t.Fatal("失败标记完成", done, err)
 	}
 	calls := 0
@@ -89,11 +89,11 @@ func TestPullMinutesOneScanAndRecovery(t *testing.T) {
 	}
 	for y := 2024; y < 2026; y++ {
 		from := time.Date(y, 1, 1, 0, 0, 0, 0, time.Local).Format("2006-01-02 15:04")
-		if done, err := s.MinuteYearComplete(code, y, from); !done || err != nil {
+		if done, err := s.Bars().MinuteYearComplete(code, y, from); !done || err != nil {
 			t.Fatal("未完成", y, done, err)
 		}
 	}
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 3 {
 		t.Fatal("分年落库失败", len(rows), err)
 	}
@@ -105,7 +105,7 @@ func TestPullMinutesOneScanAndRecovery(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	rows, err = s.QueryMinute(code, "", "")
+	rows, err = s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 3 || rows[2].Close != 99 {
 		t.Fatal("边界未覆盖", rows, err)
 	}
@@ -135,7 +135,7 @@ func TestFuturesMinuteResume(t *testing.T) {
 				return &model.KlineMinute{Time: tc.date + " " + clock, Close: price}
 			}
 			// 夜盘已入库。后续响应可能只含午夜和日盘，不应删除旧夜盘。
-			if err := s.SaveMinute(code, tc.year, "", []*model.KlineMinute{bar("21:01", 1), bar("23:59", 2)}); err != nil {
+			if err := s.Bars().SaveMinute(code, tc.year, "", []*model.KlineMinute{bar("21:01", 1), bar("23:59", 2)}); err != nil {
 				t.Fatal(err)
 			}
 			fetch := func(from string) ([]*model.KlineMinute, error) {
@@ -148,7 +148,7 @@ func TestFuturesMinuteResume(t *testing.T) {
 				if err := pullMinutes(s, code, now, fetch, nil); err != nil {
 					t.Fatal(err)
 				}
-				rows, err := s.QueryMinute(code, "", "")
+				rows, err := s.Bars().QueryMinute(code, "", "")
 				if err != nil || len(rows) != 4 {
 					t.Fatal(rows, err)
 				}
@@ -157,7 +157,7 @@ func TestFuturesMinuteResume(t *testing.T) {
 						t.Fatalf("第 %d 根 %+v，预期 %+v", i, rows[i], want)
 					}
 				}
-				if cov, err := s.QueryMinuteCoverage(code, tc.year); err != nil || cov != nil {
+				if cov, err := s.Bars().QueryMinuteCoverage(code, tc.year); err != nil || cov != nil {
 					t.Fatal("增量写入不能标记全年完成", cov, err)
 				}
 			}
@@ -184,7 +184,7 @@ func TestInternationalIndexMinuteResume(t *testing.T) {
 			defer s.Close()
 			first := &model.KlineMinute{Time: date + tc.first, Close: 1}
 			next := &model.KlineMinute{Time: date + tc.next, Close: 2}
-			if err := s.SaveMinute(code, 2026, "", []*model.KlineMinute{first}); err != nil {
+			if err := s.Bars().SaveMinute(code, 2026, "", []*model.KlineMinute{first}); err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {
@@ -198,7 +198,7 @@ func TestInternationalIndexMinuteResume(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			rows, err := s.QueryMinute(code, "", "")
+			rows, err := s.Bars().QueryMinute(code, "", "")
 			if err != nil || len(rows) != 2 || rows[0].Time != min(first.Time, next.Time) || rows[1].Time != max(first.Time, next.Time) {
 				t.Fatal(rows, err)
 			}
@@ -278,7 +278,7 @@ func TestPullMinutesRetainsExpiredLocalBar(t *testing.T) {
 	defer s.Close()
 	c := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	old := &model.KlineMinute{Time: time.Date(2026, 3, 2, 15, 0, 0, 0, time.Local).Format("2006-01-02 15:04"), Close: 10}
-	if err := s.SaveMinute(c, 2026, "", []*model.KlineMinute{old}); err != nil {
+	if err := s.Bars().SaveMinute(c, 2026, "", []*model.KlineMinute{old}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 9, 4, 16, 0, 0, 0, time.Local)
@@ -293,7 +293,7 @@ func TestPullMinutesRetainsExpiredLocalBar(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryMinute(c, "", "")
+	rows, err := s.Bars().QueryMinute(c, "", "")
 	if err != nil || len(rows) != 3 || rows[0].Time != old.Time || rows[1].Time != newer.Time {
 		t.Fatalf("local history lost: rows=%v, err=%v", rows, err)
 	}
@@ -302,7 +302,7 @@ func TestPullMinutesRetainsExpiredLocalBar(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	rows, err = s.QueryMinute(c, "", "")
+	rows, err = s.Bars().QueryMinute(c, "", "")
 	if err != nil || len(rows) != 3 || rows[2].Close != 99 {
 		t.Fatal("incremental boundary was not refreshed", rows, err)
 	}
@@ -336,12 +336,12 @@ func TestPullMinutesKeepsPriorExtendedYearOpenAtNewYear(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := s.MinuteYearComplete(code, 2025, start); done || err != nil {
+	if done, err := s.Bars().MinuteYearComplete(code, 2025, start); done || err != nil {
 		t.Fatalf("marked previous year complete during rollover: %v, %v", done, err)
 	}
 
 	// A legacy marker must not hide the tail while the prior year is still open.
-	if err := s.SaveMinuteComplete(code, 2025, start, []*model.KlineMinute{early}); err != nil {
+	if err := s.Bars().SaveMinuteComplete(code, 2025, start, []*model.KlineMinute{early}); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -354,7 +354,7 @@ func TestPullMinutesKeepsPriorExtendedYearOpenAtNewYear(t *testing.T) {
 		}, nil); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := s.QueryMinute(code, "", "")
+		rows, err := s.Bars().QueryMinute(code, "", "")
 		if err != nil || len(rows) != 3 || *rows[0] != *midnight || *rows[1] != *early || *rows[2] != *late {
 			t.Fatalf("prior-year tail: %+v, %v", rows, err)
 		}
@@ -373,7 +373,7 @@ func TestPullMinutesKeepsReturnedSourceYear(t *testing.T) {
 	if err := pullMinutes(s, code, now, func(string) ([]*model.KlineMinute, error) { return []*model.KlineMinute{row}, nil }, nil); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 1 || rows[0].Time != row.Time || !hasMinutes(s, code, 2027) {
 		t.Fatal("host date displaced source year", rows, err)
 	}
@@ -450,7 +450,7 @@ func TestPullMinutesEmptyHistoryCacheAndRecheck(t *testing.T) {
 	}, nil); !errors.Is(err, failed) {
 		t.Fatal(err)
 	}
-	if empty, err := s.MinuteYearRecentlyEmpty(code, 2024, s.Start().Format("2006-01-02 15:04"), now); err != nil || empty {
+	if empty, err := s.Bars().MinuteYearRecentlyEmpty(code, 2024, s.Start().Format("2006-01-02 15:04"), now); err != nil || empty {
 		t.Fatal("请求失败被缓存为空历史", empty, err)
 	}
 	if err := pullMinutes(s, code, now, func(from string) ([]*model.KlineMinute, error) {
@@ -489,7 +489,7 @@ func TestPullMinutesEmptyHistoryCacheAndRecheck(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 2 || rows[0].Time != old.Time {
 		t.Fatal("重新出现的历史数据未补入", rows, err)
 	}

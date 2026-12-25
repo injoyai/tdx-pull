@@ -6,7 +6,6 @@
 | --- | --- |
 | [api_contract_test.go](api_contract_test.go) | 日线、分钟线及 `pull.Config` 的 JSON 字段名 |
 | [market_registration_test.go](market_registration_test.go) | 自定义市场注册、快照路由、共享品类键、自动发现和显式证券落库 |
-| [metadata_http_test.go](metadata_http_test.go) | 证券快照经 HTTP 传递后保留字段、顺序及独立的查询状态 |
 | [adjusted_export_test.go](adjusted_export_test.go) | 指数前后复权、均价与 CSV 导出的成交量单位 |
 | [consistency_test.go](consistency_test.go) | 证券代码、复权、交易日历、成交额缺失值、港股基金存储与跨午夜分钟聚合 |
 | [minute_sync_test.go](minute_sync_test.go) | 对比全量、增量和历史回补，重开 SQLite 后核对每根分钟线及年度覆盖 |

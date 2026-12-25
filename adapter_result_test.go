@@ -42,10 +42,10 @@ func TestFetchResultFilteringAndPartialSave(t *testing.T) {
 	data := []*model.KlineMinute{{Time: "2024-01-05 09:31"}, {Time: "2025-01-06 09:31"}}
 	now := time.Date(2026, 9, 4, 16, 0, 0, 0, protocol.Location())
 	result, err := pullMinutesResult(s, c, now, func(string) ([]*model.KlineMinute, error) { return data, nil }, nil)
-	if !errors.Is(err, failure) || !result.Known || result.Fetched != 2 || result.Saved != 1 || result.LatestTime != data[1].Time {
+	if !errors.Is(err, failure) || !result.Known || result.Fetched != 2 || result.Saved != 1 || result.Inserted != 1 || result.Updated != 0 || result.Retained != 0 || result.LatestTime != data[1].Time {
 		t.Fatal(result, err)
 	}
-	rows, err := s.QueryMinute(c, "", "")
+	rows, err := s.Bars().QueryMinute(c, "", "")
 	if err != nil || len(rows) != 1 || rows[0].Time != data[0].Time {
 		t.Fatal(rows, err)
 	}
@@ -94,7 +94,7 @@ func TestBuiltinResultsAndRecheckKeepHistoricalCoverage(t *testing.T) {
 				t.Fatal("built-in Unit has no results", u.Name())
 			}
 			day, err := unit.FetchDayResult(s, code)
-			if err != nil || day != (FetchResult{Known: true, Fetched: 1, Saved: 1, LatestTime: dayTime}) {
+			if err != nil || day != (FetchResult{Known: true, Fetched: 1, Saved: 1, Inserted: 1, LatestTime: dayTime}) {
 				t.Fatal(day, err)
 			}
 			for range 2 {
@@ -108,7 +108,7 @@ func TestBuiltinResultsAndRecheckKeepHistoricalCoverage(t *testing.T) {
 			}
 			// Rechecking the current window does not rewrite historical state.
 			for _, year := range []int{year - 2, year - 1} {
-				scan, err := s.MinuteYearRecentlyEmpty(code, year, time.Date(year, 1, 1, 0, 0, 0, 0, protocol.Location()).Format(protocol.TimeLayout), time.Now())
+				scan, err := s.Bars().MinuteYearRecentlyEmpty(code, year, time.Date(year, 1, 1, 0, 0, 0, 0, protocol.Location()).Format(protocol.TimeLayout), time.Now())
 				if err != nil || !scan {
 					t.Fatal("historical empty scan lost", year, scan, err)
 				}
@@ -152,7 +152,7 @@ func TestMinuteAuctionResume(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := minuteTestService(t, Config{MinuteSteps: auctionSteps(), Codes: []string{tc.input}, StartAt: "20260101"})
-			if err := s.SaveMinute(c, 2026, auction, pair(tc.old)); err != nil {
+			if err := s.Bars().SaveMinute(c, 2026, auction, pair(tc.old)); err != nil {
 				t.Fatal(err)
 			}
 			now := time.Date(2026, 1, 5, 9, 32, 0, 0, protocol.Location())
@@ -165,7 +165,7 @@ func TestMinuteAuctionResume(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := s.QueryMinute(c, "", "")
+			rows, err := s.Bars().QueryMinute(c, "", "")
 			if err != nil || len(rows) != 2 || rows[0].Time != auction || rows[1].Time != first || rows[0].Amount == nil || rows[1].Amount == nil {
 				t.Fatal(rows, err)
 			}
@@ -184,7 +184,7 @@ func TestMinuteAuctionRollback(t *testing.T) {
 	s := minuteTestService(t, Config{MinuteSteps: auctionSteps(), Codes: []string{c.Key()}, StartAt: "20260101"})
 	const auction, first = "2026-01-05 09:30", "2026-01-05 09:31"
 	old := []*model.KlineMinute{{Time: auction, Volume: 100}, {Time: first, Volume: 200}}
-	if err := s.SaveMinute(c, 2026, auction, old); err != nil {
+	if err := s.Bars().SaveMinute(c, 2026, auction, old); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 1, 5, 9, 32, 0, 0, protocol.Location())
@@ -195,7 +195,7 @@ func TestMinuteAuctionRollback(t *testing.T) {
 	if err == nil || result.Saved != 0 {
 		t.Fatal("expected failed batch", result, err)
 	}
-	rows, err := s.QueryMinute(c, "", "")
+	rows, err := s.Bars().QueryMinute(c, "", "")
 	if err != nil || len(rows) != 2 || rows[0].Time != auction || rows[0].Volume != 100 || rows[1].Time != first || rows[1].Volume != 200 {
 		t.Fatal("old auction pair not preserved", rows, err)
 	}

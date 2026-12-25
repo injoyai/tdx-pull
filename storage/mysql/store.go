@@ -15,6 +15,7 @@ import (
 
 var (
 	_ storage.BarStore         = (*Store)(nil)
+	_ storage.DayRangeStore    = (*Store)(nil)
 	_ storage.DayTailStore     = (*Store)(nil)
 	_ storage.MinuteRangeStore = (*Store)(nil)
 	_ storage.DefinitionStore  = (*Store)(nil)

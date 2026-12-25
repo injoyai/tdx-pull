@@ -500,6 +500,35 @@ func TestInsertBatchOverLimit(t *testing.T) {
 	}
 }
 
+func TestMinuteGapDoesNotDeleteExistingKeys(t *testing.T) {
+	s := testStore(t)
+	c := model.Code{Market: protocol.MarketSH, Code: "sh600000"}
+	first := &model.KlineMinute{Time: "2025-01-06 09:31", Volume: 1}
+	last := &model.KlineMinute{Time: "2025-01-06 09:33", Volume: 3, Source: model.MinuteSourceTrade}
+	b := storage.MinuteRange{From: first.Time, Before: "2025-01-06 09:34", Previous: []*model.KlineMinute{first, last},
+		Rows: []*model.KlineMinute{first, {Time: "2025-01-06 09:32", Volume: 2}, last}}
+	if err := s.SaveMinute(c, 2025, "", b.Previous, nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(s.MinuteFile(c, 2025))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TRIGGER reject_delete BEFORE DELETE ON KlineMinute BEGIN SELECT RAISE(ABORT,'unexpected delete'); END"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.ReplaceMinuteRange(c, 2025, b); err != nil {
+			t.Fatal(err)
+		}
+		b.Previous, err = s.QueryMinute(c, "", "")
+		if err != nil || !reflect.DeepEqual(b.Previous, b.Rows) {
+			t.Fatal(b.Previous, err)
+		}
+	}
+}
+
 func TestReplaceMinuteRangeChecksSnapshotAndCoverage(t *testing.T) {
 	s := testStore(t)
 	code := model.Code{Market: protocol.MarketSH, Code: "sh600000"}

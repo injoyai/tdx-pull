@@ -64,7 +64,7 @@ func TestZZQAuctionWithoutTradeFallback(t *testing.T) {
 	if c.trades != 0 {
 		t.Fatalf("只声明拆竞价时请求了 %d 次分笔", c.trades)
 	}
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 2 {
 		t.Fatal(rows, err)
 	}
@@ -77,7 +77,7 @@ func TestZZQAuctionWithoutTradeFallback(t *testing.T) {
 	if _, err := u.FetchDayResult(s, code); err != nil {
 		t.Fatal(err)
 	}
-	days, err := s.QueryDay(code, "", "")
+	days, err := s.Bars().QueryDay(code, "", "")
 	if err != nil || len(days) != 1 || days[0].Close != 10 || days[0].Volume != 10 {
 		t.Fatalf("SQLite 日线=%+v, err=%v", days, err)
 	}

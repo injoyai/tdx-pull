@@ -32,7 +32,7 @@ func lastDay(db reader, table string, c model.Code) (*model.KlineDay, error) {
 	return &k, nil
 }
 
-func queryDays(db *sql.DB, table string, c model.Code, start, end string) ([]*model.KlineDay, error) {
+func queryDays(db reader, table string, c model.Code, start, end string) ([]*model.KlineDay, error) {
 	if end == "" {
 		end = "9999-12-31"
 	}
@@ -56,6 +56,10 @@ func writeDays(tx *sql.Tx, table string, c model.Code, from string, rows []*mode
 	if _, err := tx.Exec("DELETE FROM "+quote(table)+securityFilter+" AND stamp>=?", c.Market, c.Code, from); err != nil {
 		return err
 	}
+	return insertDays(tx, table, c, rows)
+}
+
+func insertDays(tx *sql.Tx, table string, c model.Code, rows []*model.KlineDay) error {
 	return insert(context.Background(), tx, "INSERT INTO "+quote(table)+"(market,code,"+fields+") VALUES ", "(?,?,?,?,?,?,?,?,?)", rows, func(a []any, k *model.KlineDay) []any {
 		return append(a, c.Market, c.Code, k.Time, k.Open, k.High, k.Low, k.Close, k.Volume, k.Amount)
 	})
@@ -87,19 +91,21 @@ func minutes(db reader, table string, c model.Code, start, end string, inclusive
 }
 
 func writeMinutes(tx *sql.Tx, table string, c model.Code, b storage.MinuteRange) error {
-	from, exclusive, rows := barwrite.Changes(b)
-	op := ">="
-	if exclusive {
-		op = ">"
-	}
-	stmt := "DELETE FROM " + quote(table) + securityFilter + " AND stamp" + op + "?"
-	args := []any{c.Market, c.Code, from}
-	if b.Before != "" {
-		stmt += " AND stamp<?"
-		args = append(args, b.Before)
-	}
-	if _, err := tx.Exec(stmt, args...); err != nil {
-		return err
+	from, exclusive, onlyAdd, rows := barwrite.Changes(b)
+	if !onlyAdd {
+		op := ">="
+		if exclusive {
+			op = ">"
+		}
+		stmt := "DELETE FROM " + quote(table) + securityFilter + " AND stamp" + op + "?"
+		args := []any{c.Market, c.Code, from}
+		if b.Before != "" {
+			stmt += " AND stamp<?"
+			args = append(args, b.Before)
+		}
+		if _, err := tx.Exec(stmt, args...); err != nil {
+			return err
+		}
 	}
 	return insert(context.Background(), tx, "INSERT INTO "+quote(table)+"(market,code,"+fields+",source) VALUES ", "(?,?,?,?,?,?,?,?,?,?)", rows, func(a []any, k *model.KlineMinute) []any {
 		return append(a, c.Market, c.Code, k.Time, k.Open, k.High, k.Low, k.Close, k.Volume, k.Amount, k.Source)

@@ -1,4 +1,5 @@
-package pull
+// Package aggregate 按固定根数、日历周期或交易时段合并 K 线。
+package aggregate
 
 import (
 	"fmt"
@@ -25,7 +26,7 @@ func DayToCalendar(ks []*model.KlineDay, period CalendarPeriod) ([]*model.KlineD
 	switch period {
 	case CalendarWeek, CalendarMonth, CalendarQuarter, CalendarYear:
 	default:
-		return nil, fmt.Errorf("pull: 不支持的日历周期 %q", period)
+		return nil, fmt.Errorf("aggregate: 不支持的日历周期 %q", period)
 	}
 	if err := model.ValidateDays("", ks); err != nil {
 		return nil, err
@@ -74,14 +75,14 @@ type TradingSession struct {
 // 输入无需排序，不修改输入；时段外数据报错，避免悄悄丢量。
 func MinuteToSessions(instrument protocol.Instrument, ks []*model.KlineMinute, n int, sessions []TradingSession) ([]*model.KlineMinute, error) {
 	if n <= 0 {
-		return nil, fmt.Errorf("pull: 分钟周期必须大于零")
+		return nil, fmt.Errorf("aggregate: 分钟周期必须大于零")
 	}
 	if len(sessions) == 0 {
-		return nil, fmt.Errorf("pull: 交易时段不能为空")
+		return nil, fmt.Errorf("aggregate: 交易时段不能为空")
 	}
 	rules, ok := instrument.Rules()
 	if !ok {
-		return nil, fmt.Errorf("pull: 无法获取 %s 的品种规则", instrument)
+		return nil, fmt.Errorf("aggregate: 无法获取 %s 的品种规则", instrument)
 	}
 	wrap := rules.MinuteClockWraps()
 	type slot struct {
@@ -90,7 +91,7 @@ func MinuteToSessions(instrument protocol.Instrument, ks []*model.KlineMinute, n
 	var clock [1440]slot
 	for i, s := range sessions {
 		if s.StartMinute < 0 || s.StartMinute >= 1440 || s.EndMinute < 0 || s.EndMinute > 1440 || s.StartMinute == s.EndMinute {
-			return nil, fmt.Errorf("pull: 无效交易时段 %+v", s)
+			return nil, fmt.Errorf("aggregate: 无效交易时段 %+v", s)
 		}
 		end := s.EndMinute
 		if end < s.StartMinute {
@@ -102,7 +103,7 @@ func MinuteToSessions(instrument protocol.Instrument, ks []*model.KlineMinute, n
 				continue
 			}
 			if clock[m%1440].session != 0 {
-				return nil, fmt.Errorf("pull: 交易时段重叠")
+				return nil, fmt.Errorf("aggregate: 交易时段重叠")
 			}
 			clock[m%1440] = slot{session: i + 1, elapsed: m - s.StartMinute}
 		}
@@ -115,16 +116,16 @@ func MinuteToSessions(instrument protocol.Instrument, ks []*model.KlineMinute, n
 	input := make([]minute, len(ks))
 	for i, k := range ks {
 		if k == nil {
-			return nil, fmt.Errorf("pull: nil 分钟线")
+			return nil, fmt.Errorf("aggregate: nil 分钟线")
 		}
 		t, err := time.Parse(protocol.TimeLayout, k.Time)
 		if err != nil || t.Format(protocol.TimeLayout) != k.Time {
-			return nil, fmt.Errorf("pull: 无效源时间 %q", k.Time)
+			return nil, fmt.Errorf("aggregate: 无效源时间 %q", k.Time)
 		}
 		m := t.Hour()*60 + t.Minute()
 		s := clock[m]
 		if s.session == 0 {
-			return nil, fmt.Errorf("pull: %s 不在配置的交易时段内", k.Time)
+			return nil, fmt.Errorf("aggregate: %s 不在配置的交易时段内", k.Time)
 		}
 		date := k.Time[:10]
 		// 只有按自然日记时的来源，凌晨段才需要回到前一天找时段起点。

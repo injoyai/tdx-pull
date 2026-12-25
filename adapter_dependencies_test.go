@@ -117,7 +117,7 @@ func TestDirectMetadataDependencies(t *testing.T) {
 			if err := u.FetchDay(s, code); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := s.QueryDay(code, "", "")
+			rows, err := s.Bars().QueryDay(code, "", "")
 			if err != nil || len(rows) != 2 {
 				t.Fatal(rows, err)
 			}
@@ -175,7 +175,7 @@ func TestSpecifiedMinuteNeedsOnlyPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 1 || rows[0].Volume != 12345 {
 		t.Fatal("specified minute pull without metadata failed", rows, err)
 	}

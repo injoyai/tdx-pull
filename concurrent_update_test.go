@@ -126,7 +126,7 @@ func TestDayTailConflictFetchesFreshResponse(t *testing.T) {
 	client.before = func() {
 		calls++
 		if calls == 1 {
-			if err := s.SaveDay(code, date, []*model.KlineDay{{Time: date, Close: 12}}); err != nil {
+			if err := s.Bars().SaveDay(code, date, []*model.KlineDay{{Time: date, Close: 12}}); err != nil {
 				t.Error(err)
 			}
 			return
@@ -136,8 +136,46 @@ func TestDayTailConflictFetchesFreshResponse(t *testing.T) {
 	if err := s.Update(true); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryDay(code, "", "")
+	rows, err := s.Bars().QueryDay(code, "", "")
 	if err != nil || calls != 2 || len(rows) != 1 || rows[0].Close != 13 {
 		t.Fatal("应重新读取快照和行情", calls, rows, err)
+	}
+}
+
+func TestDayRangeConflictRetries(t *testing.T) {
+	for _, attempts := range []int{1, 2} {
+		store := minuteTestStore(t)
+		code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
+		client := &delayedBarsClient{rows: []tdx.Kline{{Time: "2025-01-06", Close: 10}, {Time: "2025-01-07", Close: 11}}}
+		calls := 0
+		client.before = func() {
+			calls++
+			if calls == 1 {
+				if err := store.SaveDay(code, "", []*model.KlineDay{{Time: "2025-01-06", Close: 12}}); err != nil {
+					t.Error(err)
+				}
+			} else {
+				client.rows[1].Close = 13
+			}
+		}
+		var event Event
+		s := minuteTestService(t, Config{Store: store, Pool: fixedPool[tdx.StClient]{client}, Codes: []string{code.Key()}, Day: true,
+			StartAt: "20250106", EndAt: "20250107", WriteMode: InsertOnly, Retry: attempts, RetryDelay: time.Nanosecond,
+			OnEvent: func(e Event) {
+				if e.Stage == StageDay {
+					event = e
+				}
+			}})
+		err := s.Update(true)
+		if calls != attempts || event.Attempts != attempts || (err != nil) != (attempts == 1) {
+			t.Fatal(calls, event, err)
+		}
+		if _, done, err := store.LoadUpdate(s.updateKey("pull:sz")); err != nil || done != (attempts == 2) {
+			t.Fatal(done, err)
+		}
+		rows, err := store.QueryDay(code, "", "")
+		if err != nil || len(rows) != attempts || rows[0].Close != 12 || event.Result.Inserted != attempts-1 || event.Result.Retained != attempts-1 || attempts == 2 && rows[1].Close != 13 {
+			t.Fatal(rows, event, err)
+		}
 	}
 }

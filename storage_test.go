@@ -110,44 +110,52 @@ func customService(t *testing.T, p storage.BarStore, dir string) *Service {
 	return s
 }
 
+func TestUninitializedBars(t *testing.T) {
+	var bars Bars
+	if _, err := bars.MinuteYearComplete(model.Code{}, 2025, ""); err == nil {
+		t.Fatal("accepted uninitialized Bars")
+	}
+}
+
 func TestCustomStoreNoLocalFilesAndOwnership(t *testing.T) {
 	p := &probeStore{identity: "dataset-a"}
 	dir := filepath.Join(t.TempDir(), "must-not-be-created")
 	s := customService(t, p, dir)
+	bars := s.Bars()
 	c := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
-	if err := s.SaveDay(c, "2025-01-01", []*model.KlineDay{{Time: "2025-01-02", Close: 3}}); err != nil {
+	if err := bars.SaveDay(c, "2025-01-01", []*model.KlineDay{{Time: "2025-01-02", Close: 3}}); err != nil {
 		t.Fatal(err)
 	}
 	if p.code != c || p.from != "2025-01-01" {
 		t.Fatal("lost security or overwrite boundary")
 	}
-	if last, err := s.LastDayTime(c); err != nil || last != "2025-01-02" {
+	if last, err := bars.LastDayTime(c); err != nil || last != "2025-01-02" {
 		t.Fatal(last, err)
 	}
-	if rows, err := s.QueryDay(c, "2025-01-01", "2025-01-03"); err != nil || len(rows) != 1 || p.start != "2025-01-01" || p.end != "2025-01-03" {
+	if rows, err := bars.QueryDay(c, "2025-01-01", "2025-01-03"); err != nil || len(rows) != 1 || p.start != "2025-01-01" || p.end != "2025-01-03" {
 		t.Fatal(rows, err)
 	}
 	rows := []*model.KlineMinute{{Time: "2025-01-02 09:32"}, {Time: "2025-01-02 09:31"}}
-	if err := s.SaveMinuteComplete(c, 2025, "2025-01-01 00:00", rows); err != nil {
+	if err := bars.SaveMinuteComplete(c, 2025, "2025-01-01 00:00", rows); err != nil {
 		t.Fatal(err)
 	}
 	if p.code != c || p.year != 2025 || p.from != "2025-01-02 09:31" || p.coverage == nil || p.coverage.From != "2025-01-01 00:00" {
 		t.Fatal("data and coverage were not forwarded in one write", p)
 	}
-	if done, err := s.MinuteYearComplete(c, 2025, "2025-01-01 00:00"); err != nil || !done {
+	if done, err := bars.MinuteYearComplete(c, 2025, "2025-01-01 00:00"); err != nil || !done {
 		t.Fatal(done, err)
 	}
-	if _, err := s.LastMinuteTime(c, 2025); err != nil {
+	if _, err := bars.LastMinuteTime(c, 2025); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.QueryMinute(c, "", ""); err != nil || len(got) != 2 {
+	if got, err := bars.QueryMinute(c, "", ""); err != nil || len(got) != 2 {
 		t.Fatal(got, err)
 	}
 	now := time.Now()
-	if err := s.SaveMinuteEmptyScan(c, 2024, "2024-01-01 00:00", now); err != nil {
+	if err := bars.SaveMinuteEmptyScan(c, 2024, "2024-01-01 00:00", now); err != nil {
 		t.Fatal(err)
 	}
-	if empty, err := s.MinuteYearRecentlyEmpty(c, 2024, "2024-01-01 00:00", now); err != nil || !empty {
+	if empty, err := bars.MinuteYearRecentlyEmpty(c, 2024, "2024-01-01 00:00", now); err != nil || !empty {
 		t.Fatal(empty, err)
 	}
 	if err := s.Update(true); err != nil {
@@ -165,7 +173,7 @@ func TestCustomStoreNoLocalFilesAndOwnership(t *testing.T) {
 	if p.closed {
 		t.Fatal("closed injected store")
 	}
-	if err := s.SaveDay(c, "", []*model.KlineDay{{Time: "2025-01-01"}}); !errors.Is(err, net.ErrClosed) {
+	if err := bars.SaveDay(c, "", []*model.KlineDay{{Time: "2025-01-01"}}); !errors.Is(err, net.ErrClosed) {
 		t.Fatal(err)
 	}
 }
@@ -174,13 +182,13 @@ func TestCustomStoreValidationFailureAndNamespace(t *testing.T) {
 	p := &probeStore{identity: "dataset-a"}
 	s := customService(t, p, "") // Dir is optional for custom storage.
 	c := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
-	if err := s.SaveDay(c, "", []*model.KlineDay{{Time: "bad"}}); err == nil {
+	if err := s.Bars().SaveDay(c, "", []*model.KlineDay{{Time: "bad"}}); err == nil {
 		t.Fatal("invalid source date reached store")
 	}
-	if err := s.SaveMinute(c, 2024, "", []*model.KlineMinute{{Time: "2025-01-01 09:31"}}); err == nil {
+	if err := s.Bars().SaveMinute(c, 2024, "", []*model.KlineMinute{{Time: "2025-01-01 09:31"}}); err == nil {
 		t.Fatal("wrong source year reached store")
 	}
-	if err := s.SaveMinuteComplete(c, 2024, "", nil); err != nil || p.writes != 0 {
+	if err := s.Bars().SaveMinuteComplete(c, 2024, "", nil); err != nil || p.writes != 0 {
 		t.Fatal("empty or invalid write reached store", err)
 	}
 	other := customService(t, &probeStore{identity: "dataset-b"}, "")
@@ -189,13 +197,13 @@ func TestCustomStoreValidationFailureAndNamespace(t *testing.T) {
 	}
 	want := errors.New("write failed")
 	p.err = want
-	if err := s.SaveMinuteFallbackComplete(c, 2025, "2025-01-01 00:00", "2025-01-03 00:00", []*model.KlineMinute{{Time: "2025-01-02 09:31"}}); !errors.Is(err, want) {
+	if err := s.Bars().SaveMinuteFallbackComplete(c, 2025, "2025-01-01 00:00", "2025-01-03 00:00", []*model.KlineMinute{{Time: "2025-01-02 09:31"}}); !errors.Is(err, want) {
 		t.Fatal(err)
 	}
 	if p.coverage != nil || p.writes != 0 {
 		t.Fatal("failure published coverage")
 	}
-	if _, err := s.QueryMinuteCoverage(c, 2025); !errors.Is(err, want) {
+	if _, err := s.Bars().QueryMinuteCoverage(c, 2025); !errors.Is(err, want) {
 		t.Fatal(err)
 	}
 	if err := s.Update(true); !errors.Is(err, want) {

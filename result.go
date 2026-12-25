@@ -1,6 +1,10 @@
 package pull
 
-import "github.com/injoyai/tdx-pull/model"
+import (
+	"reflect"
+
+	"github.com/injoyai/tdx-pull/model"
+)
 
 // Stage identifies a terminal stage result. Market events have an empty Stage.
 type Stage string
@@ -33,17 +37,42 @@ const (
 // FetchResult describes the final attempt only, not cumulative retry traffic.
 // Known=false means an older Unit does not supply metrics; zeros are then unknown.
 // Fetched counts bars returned by the primary source scan to the save pipeline,
-// before save-range filtering (not fallback trades/bars or protocol-page traffic).
+// after clipping explicit date ranges (excluding fallback trades and page traffic).
 // Saved counts successfully saved rows, including replacements and fallback rows.
 // A local prefix retained only for the incremental snapshot check is excluded.
-// Partial saves survive errors.
+// Inserted, Updated and Retained classify time keys in committed batches.
+// InsertOnly counts only additions in Saved. Partial saves survive errors.
 // LatestTime is the latest SDK time in trading order, which may cross midnight.
 type FetchResult struct {
-	Known      bool
-	Fetched    int
-	Saved      int
-	LatestTime string
-	SkipReason SkipReason
+	Known                       bool
+	Fetched                     int
+	Saved                       int
+	Inserted, Updated, Retained int
+	LatestTime                  string
+	SkipReason                  SkipReason
+}
+
+// 分钟快照与合并结果按时间升序。仅比较参与合并的记录，跳过被时间修正移除的旧键。
+func (r *FetchResult) countMinutes(previous, rows []*model.KlineMinute, insertOnly bool) {
+	if insertOnly {
+		r.Inserted += len(rows) - len(previous)
+		r.Saved = r.Inserted
+		r.Retained += len(previous)
+		return
+	}
+	for _, k := range rows {
+		for len(previous) > 0 && previous[0].Time < k.Time {
+			previous = previous[1:]
+		}
+		switch {
+		case len(previous) == 0 || previous[0].Time != k.Time:
+			r.Inserted++
+		case previous[0] == k || reflect.DeepEqual(previous[0], k):
+			r.Retained++
+		default:
+			r.Updated++
+		}
+	}
 }
 
 // ResultUnit adds fetch metrics to Unit. Service updates always use the result

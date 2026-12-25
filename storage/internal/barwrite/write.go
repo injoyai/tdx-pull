@@ -4,6 +4,7 @@ package barwrite
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,44 @@ func ValidateDays(from string, previous *model.KlineDay, rows []*model.KlineDay,
 		}
 	}
 	return nil
+}
+
+func ValidateDayRange(b storage.DayRange) error {
+	if b.From == "" || b.Through == "" {
+		return errors.New("storage: 日线回补须指定起止日期")
+	}
+	if err := model.ValidateTimeRange(b.From, b.Through, time.DateOnly); err != nil {
+		return err
+	}
+	if err := model.ValidateDays(b.From, b.Rows); err != nil {
+		return err
+	}
+	seen := make(map[string]bool, len(b.Rows))
+	for _, k := range b.Rows {
+		if k.Time < b.From || k.Time > b.Through || seen[k.Time] {
+			return fmt.Errorf("storage: 日线 %s 越界或重复", k.Time)
+		}
+		seen[k.Time] = true
+	}
+	return nil
+}
+
+// DayReplacements 只返回同日有新记录的旧键，避免删除响应遗漏的交易日。
+func DayReplacements(b storage.DayRange, actual []*model.KlineDay) ([]string, error) {
+	if !slices.EqualFunc(actual, b.Previous, func(a, b *model.KlineDay) bool { return reflect.DeepEqual(a, b) }) {
+		return nil, storage.ErrDayRangeChanged
+	}
+	existing := make(map[string]bool, len(actual))
+	for _, k := range actual {
+		existing[k.Time] = true
+	}
+	var keys []string
+	for _, k := range b.Rows {
+		if existing[k.Time] {
+			keys = append(keys, k.Time)
+		}
+	}
+	return keys, nil
 }
 
 func ValidateMinutes(year int, b storage.MinuteRange, check bool) error {
@@ -81,15 +120,28 @@ func sameMinute(a, b *model.KlineMinute) bool {
 	return x == y && (a.Amount == b.Amount || a.Amount != nil && b.Amount != nil && *a.Amount == *b.Amount)
 }
 
-// Changes 只跳过已核对且相同的连续前缀，返回删除条件是否应排除起点。
-func Changes(b storage.MinuteRange) (from string, exclusive bool, rows []*model.KlineMinute) {
+// Changes 跳过已核对且相同的前缀。旧行全部保留时只插入缺失键，不删尾。
+func Changes(b storage.MinuteRange) (from string, exclusive, onlyAdd bool, rows []*model.KlineMinute) {
 	from, rows = b.From, b.Rows
 	if b.Before != "" && len(b.Previous) > 0 && slices.IsSortedFunc(rows, func(a, b *model.KlineMinute) int { return strings.Compare(a.Time, b.Time) }) {
-		for _, k := range b.Previous {
-			if len(rows) == 0 || !sameMinute(k, rows[0]) {
-				break
+		prev := b.Previous
+		for len(prev) > 0 && len(rows) > 0 && sameMinute(prev[0], rows[0]) {
+			from, exclusive, rows, prev = prev[0].Time, true, rows[1:], prev[1:]
+		}
+		if len(rows) >= len(prev) {
+			added := make([]*model.KlineMinute, 0, len(rows)-len(prev))
+			for _, row := range rows {
+				if len(prev) == 0 || row.Time < prev[0].Time {
+					added = append(added, row)
+				} else if sameMinute(prev[0], row) {
+					prev = prev[1:]
+				} else {
+					return
+				}
 			}
-			from, exclusive, rows = k.Time, true, rows[1:]
+			if len(prev) == 0 {
+				onlyAdd, rows = true, added
+			}
 		}
 	}
 	return

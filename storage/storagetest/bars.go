@@ -5,6 +5,7 @@ package storagetest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -83,6 +84,41 @@ func Run(t *testing.T, factory Factory) {
 		scan, err := s.LoadMinuteEmptyScan(c, 2025)
 		check(t, err)
 		equal(t, scan, (*model.MinuteEmptyScan)(nil))
+	})
+	run("day_patch", func(t *testing.T, f Fixture) {
+		s, ok := f.Store.(storage.DayRangeStore)
+		if !ok {
+			t.Skip("optional DayRangeStore")
+		}
+		old := days()
+		check(t, f.Store.SaveDay(c, "", old))
+		b := storage.DayRange{From: old[0].Time, Through: old[1].Time, Previous: old[:2],
+			Rows: []*model.KlineDay{{Time: old[0].Time, Open: 1, High: 3, Low: 1, Close: 2, Volume: 100, Amount: amount(0)}}}
+		bad := b
+		for _, rows := range [][]*model.KlineDay{{old[2]}, {old[0], old[0]}, {nil}, {{Time: "2025-01-05"}}} {
+			bad.Rows = rows
+			if err := s.ApplyDayRange(c, bad); err == nil {
+				t.Fatal("invalid day patch accepted")
+			}
+		}
+		check(t, s.ApplyDayRange(c, b))
+		b.Rows = []*model.KlineDay{{Time: old[1].Time, Close: 90}}
+		if err := s.ApplyDayRange(c, b); !errors.Is(err, storage.ErrDayRangeChanged) {
+			t.Fatal("stale snapshot", err)
+		}
+		got, err := f.Store.QueryDay(c, "", "")
+		check(t, err)
+		old[0].Amount = amount(0)
+		equal(t, got, old)
+		if f.Fail != nil {
+			f.Fail(t, Failure{Point: DayInsert, Code: c})
+			if err := s.ApplyDayRange(c, b); err == nil || errors.Is(err, storage.ErrDayRangeChanged) {
+				t.Fatal("expected insert failure", err)
+			}
+			got, err = f.Store.QueryDay(c, "", "")
+			check(t, err)
+			equal(t, got, old)
+		}
 	})
 	run("day_range_and_tail", func(t *testing.T, f Fixture) {
 		s := f.Store

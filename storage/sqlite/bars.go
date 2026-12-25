@@ -18,6 +18,7 @@ import (
 )
 
 var _ storage.BarStore = (*PullStore)(nil)
+var _ storage.DayRangeStore = (*PullStore)(nil)
 var _ storage.DayTailStore = (*PullStore)(nil)
 var _ storage.MinuteRangeStore = (*PullStore)(nil)
 var _ storage.DefinitionStore = (*PullStore)(nil)
@@ -216,6 +217,37 @@ func (s *PullStore) saveDay(code model.Code, from string, previous *model.KlineD
 			}
 		}
 		return writeDay(session, from, ks)
+	})
+}
+
+func (s *PullStore) ApplyDayRange(code model.Code, b storage.DayRange) error {
+	if len(b.Rows) == 0 {
+		return nil
+	}
+	if err := barwrite.ValidateDayRange(b); err != nil {
+		return err
+	}
+	db, release, err := s.openDay(code)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return transaction(db, func(tx *xorm.Session) error {
+		current, err := queryDay(tx, b.From, b.Through)
+		if err != nil {
+			return err
+		}
+		keys, err := barwrite.DayReplacements(b, current)
+		if err != nil {
+			return err
+		}
+		if err := insertBatch(1, func(start, end int) error {
+			_, err := tx.In("Time", keys[start:end]).Delete(new(model.KlineDay))
+			return err
+		}, len(keys)); err != nil {
+			return err
+		}
+		return insertDays(tx, b.Rows)
 	})
 }
 

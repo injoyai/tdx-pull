@@ -13,7 +13,7 @@ func TestEmptyMinuteScanExpiryScopeAndRange(t *testing.T) {
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	now := time.Date(2026, 9, 4, 16, 0, 0, 0, time.Local)
 	from := time.Date(2024, 3, 1, 0, 0, 0, 0, time.Local).Format("2006-01-02 15:04")
-	if err := s.SaveMinuteEmptyScan(code, 2024, from, now); err != nil {
+	if err := s.Bars().SaveMinuteEmptyScan(code, 2024, from, now); err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
@@ -34,7 +34,7 @@ func TestEmptyMinuteScanExpiryScopeAndRange(t *testing.T) {
 		{"other market", model.Code{Market: protocol.MarketSH, Code: "sh000001"}, 2024, from, now, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := s.MinuteYearRecentlyEmpty(tt.code, tt.year, tt.from, tt.now)
+			got, err := s.Bars().MinuteYearRecentlyEmpty(tt.code, tt.year, tt.from, tt.now)
 			if err != nil || got != tt.want {
 				t.Fatal(got, err)
 			}
@@ -43,7 +43,7 @@ func TestEmptyMinuteScanExpiryScopeAndRange(t *testing.T) {
 	if hasMinutes(s, code, 2024) {
 		t.Fatal("空历史扫描创建了行情库")
 	}
-	if done, err := s.MinuteYearComplete(code, 2024, from); err != nil || done {
+	if done, err := s.Bars().MinuteYearComplete(code, 2024, from); err != nil || done {
 		t.Fatal("空历史缓存被当成完成标记", done, err)
 	}
 }

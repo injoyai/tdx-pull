@@ -71,13 +71,13 @@ func TestPullKlinePeriods(t *testing.T) {
 				t.Errorf("unsupported period: request=%q err=%v", c.code, err)
 			}
 			code := model.Code{Market: id, Code: tc.symbol}
-			if rows, err := s.QueryDay(code, "", ""); err != nil || len(rows) != 0 {
+			if rows, err := s.Bars().QueryDay(code, "", ""); err != nil || len(rows) != 0 {
 				t.Errorf("unexpected day rows: %d, %v", len(rows), err)
 			}
-			if rows, err := s.QueryMinute(code, "", ""); err != nil || len(rows) != 0 {
+			if rows, err := s.Bars().QueryMinute(code, "", ""); err != nil || len(rows) != 0 {
 				t.Errorf("unexpected minute rows: %d, %v", len(rows), err)
 			}
-			if coverage, err := s.QueryMinuteCoverage(code, 2025); err != nil || coverage != nil {
+			if coverage, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || coverage != nil {
 				t.Errorf("unexpected coverage: %+v, %v", coverage, err)
 			}
 			if _, marked, err := s.store.LoadUpdate(s.updateKey("pull:periodex")); err != nil || marked {
@@ -91,7 +91,7 @@ func TestPullKlinePeriods(t *testing.T) {
 		if err := s.Update(true); err != nil || len(c.calls) != 1 {
 			t.Fatal(c.calls, err)
 		}
-		rows, err := s.QueryMinute(model.Code{Market: id, Code: "RANGE"}, "", "")
+		rows, err := s.Bars().QueryMinute(model.Code{Market: id, Code: "RANGE"}, "", "")
 		if err != nil || len(rows) != 1 || rows[0].Time != c.rows[0].Time {
 			t.Fatal(rows, err)
 		}
@@ -166,12 +166,12 @@ func TestRegisteredMarketPull(t *testing.T) {
 				t.Fatal("wrong query code", client.code)
 			}
 			code := model.Code{Market: id, Code: "Aa12"}
-			days, err := s.QueryDay(code, "", "")
+			days, err := s.Bars().QueryDay(code, "", "")
 			if err != nil || (mode == "bounded" && len(days) != 0) ||
 				(mode != "bounded" && (len(days) != 1 || days[0].Volume != 12345)) {
 				t.Fatal(days, err)
 			}
-			minutes, err := s.QueryMinute(code, "", "")
+			minutes, err := s.Bars().QueryMinute(code, "", "")
 			if err != nil || len(minutes) != 1 || minutes[0].Time != "2026-01-05 09:31" || minutes[0].Volume != 12345 {
 				t.Fatal(minutes, err)
 			}

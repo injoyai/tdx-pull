@@ -2,9 +2,10 @@
 
 ### 8.1 范围与依赖
 
-- 本仓是 Go 1.25+ 行情同步库，模块 `github.com/injoyai/tdx-pull`，根包名 `pull`。先按任务定位本仓的职责，SDK 的协议及连接实现归 `github.com/injoyai/tdx/v2`。
-- 根包负责元数据快照获取、行情同步和历史分笔下载。`model` 定义记录、快照和校验。`storage` 定义 `BarStore`，SQLite/XORM 仅放在 `storage/sqlite`，MySQL 驱动和实现仅放在 `storage/mysql`。其他后端由应用实现。`export` 负责 CSV。
-- `metadata` 只做内存查询，`metadata/httpclient` 显式获取快照，`httpserver` 提供 HTTP 服务。组件组装、定时调度、快照发布和资源释放由应用控制。元数据查询不绑定数据库。
+- 本仓是 Go 1.25+ 行情同步库，模块 `github.com/injoyai/tdx-pull`，根包名 `pull`。远端查询、协议、连接、分页和市场规则由 `github.com/injoyai/tdx/v2` 提供。
+- `pull` 根据任务配置和已有数据确定增量与回补范围，负责更新窗口判断、并发、重试、取消、覆盖校验和完成标记。根包还提供元数据快照获取和按交易日下载分笔的能力。自定义 `Unit` 通过 `Service.Bars()` 读写行情和覆盖状态。
+- `model` 定义记录、快照和校验。`storage` 定义行情读写与进度保存契约，后端负责事务与物理存储。SQLite/XORM 仅放在 `storage/sqlite`，MySQL 驱动和实现仅放在 `storage/mysql`。其他后端由应用实现。
+- `metadata` 只做内存查询和计算，`aggregate` 负责 K 线周期合并，`export` 负责 CSV 编码、年度导出和旧文件保护。应用决定证券范围和执行时间，负责组件组装、定时调度、快照发布、对外服务和资源释放。
 - SDK 只通过公开 API 使用。禁止反向依赖、跨仓导入 `internal`、复制协议实现或在 SDK 增加仅供本仓使用的适配。修改 SDK 需单独明确任务范围。
 - 先读[架构边界](docs/data-architecture.md)、[公开契约](docs/public-contracts.md)和[存储约定](docs/storage.md)。变更导入路径或公开行为时同步维护[迁移说明](docs/v2-migration.md)。
 

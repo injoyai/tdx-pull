@@ -29,11 +29,13 @@ var fallbackMinutes = func() []string {
 
 // minuteFallback 为声明了分笔补线的品种提供按日查询和待拆分的原生首分钟。
 type minuteFallback struct {
-	rules  *protocol.InstrumentRules
-	steps  []MinuteStep
-	days   func(from time.Time) ([]tdx.Kline, error)
-	trades func(day time.Time) (*tdx.TradeResp, error)
-	first  map[string]tdx.Kline
+	insertOnly  bool
+	refreshDays bool
+	rules       *protocol.InstrumentRules
+	steps       []MinuteStep
+	days        func(from time.Time) ([]tdx.Kline, error)
+	trades      func(day time.Time) (*tdx.TradeResp, error)
+	first       map[string]tdx.Kline
 }
 
 type minuteFill struct {
@@ -91,7 +93,7 @@ func (f *minuteFallback) fill(code model.Code, fromValue, endValue string,
 		b := get(k.Time[:10])
 		b.native = append(b.native, k)
 	}
-	// 已认证的范围只需在原生更正或发现缺口时回查日线。
+	// 显式回补要重新发现整日缺口，已有覆盖仍可用于复用已核验的分钟。
 	daily := sync.OnceValues(func() (map[string]int64, error) {
 		days, err := f.days(from)
 		if err != nil {
@@ -112,7 +114,7 @@ func (f *minuteFallback) fill(code model.Code, fromValue, endValue string,
 	var failures []error
 	historyCovered := coverage != nil && coverage.TradeFallback && coverage.IntradayVolumeChecked &&
 		coverage.From <= fromValue && coverage.Through >= limit.Format(protocol.TimeLayout)
-	if from.Before(limit) && !historyCovered {
+	if from.Before(limit) && (f.refreshDays || !historyCovered) {
 		volumes, err := daily()
 		if err != nil {
 			failures = append(failures, err)
@@ -141,13 +143,24 @@ func (f *minuteFallback) fill(code model.Code, fromValue, endValue string,
 		var fillErr error
 		err = work.run(f.steps, func() error {
 			fill.extra += len(work.rows) - len(b.native)
+			native := work.rows
+			if f.insertOnly {
+				native, fillErr = missingMinutes(b.local, native, nil, true)
+				if fillErr != nil {
+					return fillErr
+				}
+			}
 			var volume int64
-			rows, volume, fillErr = mergeMinuteDay(day, date < limitDate, b.local, work.rows, coverage, rules, daily)
+			rows, volume, fillErr = f.mergeMinuteDay(day, date < limitDate, b.local, native, coverage, rules, daily)
 			if fillErr == nil && volume > 0 {
-				fillErr = work.supplement(rows, volume)
+				fillErr = work.supplement(rows, volume, f.insertOnly)
 			}
 			if fillErr != nil {
 				return fillErr
+			}
+			// 当日还没有可复核的日线。保留了旧分钟时，留到下一交易日核对。
+			if date == limitDate && fullNativeDay(native) && hasMinuteDay(rows, day, false) {
+				fill.through = endValue
 			}
 			// 后续回调只处理已合并、已核验的有序副本。
 			work.rows = make([]*model.KlineMinute, 0, len(rows))
@@ -172,16 +185,46 @@ func (f *minuteFallback) fill(code model.Code, fromValue, endValue string,
 			}
 			continue
 		}
-		if date == limitDate && hasMinuteDay(rows, day, false) {
-			fill.through = endValue
+		if f.insertOnly {
+			// 分笔核验后的自定义步骤仍能调整价格，只允许改动本次新增的行。
+			idx := 0
+			for j, k := range work.rows {
+				if idx < len(b.local) && k.Time == b.local[idx].Time {
+					work.rows[j] = b.local[idx]
+					idx++
+				}
+			}
+			if idx != len(b.local) {
+				return minuteFill{}, fmt.Errorf("pull: %s 补线结果缺少已有分钟", date)
+			}
 		}
 		fill.rows = append(fill.rows, work.rows...)
 	}
 	sort.Slice(fill.rows, func(i, j int) bool { return fill.rows[i].Time < fill.rows[j].Time })
+	if len(fill.rows) > 0 && len(failures) == 0 {
+		yearEnd := fmt.Sprintf("%04d-01-01 00:00", from.Year()+1)
+		joins := coverage != nil && coverage.TradeFallback && coverage.IntradayVolumeChecked &&
+			coverage.From <= fill.through && coverage.Through >= fromValue
+		// 旧覆盖不记录写入模式。即使本次用 Merge，未重扫的前段也可能保留了旧价。
+		uncheckedPrefix := joins && coverage.From < fromValue && coverage.Through < yearEnd
+		keepOld := f.insertOnly && (len(local) > 0 || joins)
+		switch {
+		case f.insertOnly && joins && coverage.Through >= yearEnd:
+			// 不向前扩展已有年末覆盖，交给存储按实际写入保留仍有效的范围。
+			fill.through = fromValue
+		case fill.through == yearEnd && (keepOld || uncheckedPrefix):
+			// 保留已核验交易日，右端点仅推进到末根分钟之后。
+			last, err := time.Parse(protocol.TimeLayout, fill.rows[len(fill.rows)-1].Time)
+			if err != nil {
+				return minuteFill{}, err
+			}
+			fill.through = last.Add(time.Minute).Format(protocol.TimeLayout)
+		}
+	}
 	return fill, errors.Join(failures...)
 }
 
-func (w *minuteWork) supplement(rows map[string]*model.KlineMinute, volume int64) error {
+func (w *minuteWork) supplement(rows map[string]*model.KlineMinute, volume int64, insertOnly bool) error {
 	resp, err := w.load()
 	if err != nil {
 		return err
@@ -195,10 +238,10 @@ func (w *minuteWork) supplement(rows map[string]*model.KlineMinute, volume int64
 	if err != nil {
 		return err
 	}
-	return mergeTradeMinutes(rows, syntheticMinutes(bars))
+	return mergeTradeMinutes(rows, syntheticMinutes(bars), insertOnly)
 }
 
-func mergeMinuteDay(day time.Time, historical bool, local, native []*model.KlineMinute, coverage *model.MinuteCoverage,
+func (f *minuteFallback) mergeMinuteDay(day time.Time, historical bool, local, native []*model.KlineMinute, coverage *model.MinuteCoverage,
 	rules protocol.InstrumentRules, daily func() (map[string]int64, error)) (map[string]*model.KlineMinute, int64, error) {
 	date := day.Format(time.DateOnly)
 	rows := make(map[string]*model.KlineMinute, len(local)+len(native))
@@ -250,7 +293,7 @@ func mergeMinuteDay(day time.Time, historical bool, local, native []*model.Kline
 		}
 		return original, 0, nil
 	}
-	if err := checkAuctionOverlap(local, native, nil); err != nil {
+	if err := checkAuctionOverlap(local, native, nil); !f.insertOnly && err != nil {
 		// 仅补线时，合成竞价可以与原样返回的原生首分钟共存。
 		// 缺少整日核验标记时仍走下方的日线、分笔复核。
 		auction := rows[date+" "+fallbackMinutes[0]]
@@ -259,7 +302,12 @@ func mergeMinuteDay(day time.Time, historical bool, local, native []*model.Kline
 			return rows, 0, err
 		}
 	}
-	if !historical || hasMinuteDay(rows, day, checked) {
+	if !historical {
+		return rows, 0, nil
+	}
+	// 两种写入模式都可能沿用旧分钟。未核验且本次未完整替换时，按合并后的整日量复核。
+	mergedVolume := minuteDayVolume(rows, day, checked)
+	if mergedVolume > 0 && (checked && !f.refreshDays || fullNativeDay(native)) {
 		return rows, 0, nil
 	}
 	volumes, err := daily()
@@ -267,6 +315,20 @@ func mergeMinuteDay(day time.Time, historical bool, local, native []*model.Kline
 		return rows, 0, err
 	}
 	volume, ok := volumes[date]
+	if mergedVolume > 0 && checked && !ok {
+		// 本次日线响应遗漏该日时，仍沿用已核验的完整分钟。
+		return rows, 0, nil
+	}
+	if mergedVolume > 0 && ok {
+		if !rules.MatchesDayVolume(mergedVolume, volume) {
+			// 显式回补发现日线量更正时，只能用重新核验的分笔替换合成行。
+			if checked && !f.insertOnly && volume > 0 && minuteDayVolume(rows, day, false) == 0 {
+				return rows, volume, nil
+			}
+			return rows, 0, fmt.Errorf("合并后成交量与日线不符，分钟 %d 股，日线 %d 股", mergedVolume, volume)
+		}
+		return rows, 0, nil
+	}
 	if ok && volume == 0 {
 		for _, row := range rows {
 			if row.Source == model.MinuteSourceTrade || row.Volume != 0 {
@@ -294,6 +356,13 @@ func minuteDayCovered(coverage *model.MinuteCoverage, date string) bool {
 		coverage.From <= date+" "+fallbackMinutes[0] && coverage.Through > date+" "+fallbackMinutes[len(fallbackMinutes)-1]
 }
 
+// fullNativeDay 只检查本次实际接受的原生分钟，避免重复时间凑齐行数。
+func fullNativeDay(native []*model.KlineMinute) bool {
+	return slices.EqualFunc(native, fallbackMinutes, func(k *model.KlineMinute, clock string) bool {
+		return k.Time[11:] == clock && k.Source == ""
+	})
+}
+
 // hasMinuteDay 要求钟面齐全且有有效盘中量。只有已核验的合成记录能直接复用。
 func hasMinuteDay(rows map[string]*model.KlineMinute, day time.Time, allowTrade bool) bool {
 	return minuteDayVolume(rows, day, allowTrade) > 0
@@ -312,13 +381,16 @@ func minuteDayVolume(rows map[string]*model.KlineMinute, day time.Time, allowTra
 	return sum
 }
 
-// 调用方已拒绝钟面外的日期。这里核对所有将保留的原生分钟
-// 与被替代的分笔分钟总量，因此最终写入的整日量与合成量相同。
-func mergeTradeMinutes(rows map[string]*model.KlineMinute, trades []*model.KlineMinute) error {
+// 核对保留行与对应分笔分钟的总量。只插入时，已有合成行也参与核对。
+func mergeTradeMinutes(rows map[string]*model.KlineMinute, trades []*model.KlineMinute, insertOnly bool) error {
 	var nativeVolume, replacedVolume int64
-	for _, k := range trades {
+	var pairErr error
+	for j, k := range trades {
 		old := rows[k.Time]
-		if old == nil || old.Source == model.MinuteSourceTrade {
+		if old == nil || (!insertOnly && old.Source == model.MinuteSourceTrade) {
+			if pairErr == nil {
+				pairErr = checkAuctionPeer(rows, trades, j, insertOnly)
+			}
 			continue
 		}
 		if old.Volume < 0 || old.Volume > math.MaxInt64-nativeVolume {
@@ -330,8 +402,11 @@ func mergeTradeMinutes(rows map[string]*model.KlineMinute, trades []*model.Kline
 	if nativeVolume != replacedVolume {
 		return fmt.Errorf("原生分钟与对应分笔分钟合计不一致，原生 %d 股，分笔 %d 股", nativeVolume, replacedVolume)
 	}
+	if pairErr != nil {
+		return pairErr
+	}
 	for _, k := range trades {
-		if old := rows[k.Time]; old == nil || old.Source == model.MinuteSourceTrade {
+		if old := rows[k.Time]; old == nil || (!insertOnly && old.Source == model.MinuteSourceTrade) {
 			rows[k.Time] = k
 		}
 	}

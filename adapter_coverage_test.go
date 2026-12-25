@@ -82,11 +82,11 @@ func TestMinuteLegacyCoverageNativeScan(t *testing.T) {
 	if err := pullMinutes(s, code, day.AddDate(0, 0, 6), fetch, nil); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 482 || start != old.Through {
 		t.Fatalf("关闭补线后扫描起点=%s，保留 %d 根，err=%v", start, len(rows), err)
 	}
-	mark, err := s.QueryMinuteCoverage(code, 2025)
+	mark, err := s.Bars().QueryMinuteCoverage(code, 2025)
 	if err != nil || mark == nil || *mark != *old {
 		t.Fatalf("原生扫描不应改变旧分笔核验状态，得到 %+v，err=%v", mark, err)
 	}
@@ -98,7 +98,7 @@ func TestMinuteCoverageRetriesIncompleteYearEnd(t *testing.T) {
 	last := first.AddDate(0, 0, 1)
 	date := last.Format(time.DateOnly)
 	year := first.Year()
-	gap := &model.KlineMinute{Time: date + " 09:31", Volume: 500}
+	gap := &model.KlineMinute{Time: date + " 09:31", Volume: 500, Amount: testAmount(5700)}
 	native := coverageTestMinutes(t, first)
 	for _, row := range native {
 		row.Source = ""
@@ -119,11 +119,11 @@ func TestMinuteCoverageRetriesIncompleteYearEnd(t *testing.T) {
 	}
 	check := func(wantThrough string, wantRows int, wantVolume int64, wantComplete bool) {
 		t.Helper()
-		mark, err := s.QueryMinuteCoverage(code, year)
+		mark, err := s.Bars().QueryMinuteCoverage(code, year)
 		if err != nil || mark == nil || !mark.IntradayVolumeChecked || mark.Through != wantThrough {
 			t.Fatalf("覆盖=%+v, err=%v, 期望截止=%s", mark, err, wantThrough)
 		}
-		rows, err := s.QueryMinute(code, date+" 00:00", date+" 15:00")
+		rows, err := s.Bars().QueryMinute(code, date+" 00:00", date+" 15:00")
 		var volume int64
 		for _, row := range rows {
 			volume += row.Volume
@@ -131,7 +131,7 @@ func TestMinuteCoverageRetriesIncompleteYearEnd(t *testing.T) {
 		if err != nil || len(rows) != wantRows || volume != wantVolume {
 			t.Fatalf("分钟数=%d, 股数=%d, err=%v", len(rows), volume, err)
 		}
-		done, err := s.MinuteYearComplete(code, year, first.Format(protocol.TimeLayout))
+		done, err := s.Bars().MinuteYearComplete(code, year, first.Format(protocol.TimeLayout))
 		if err != nil || done != wantComplete {
 			t.Fatalf("年度完成=%v, err=%v", done, err)
 		}
@@ -169,37 +169,37 @@ func TestMinuteCoverageTruncatesAfterUnverifiedRewrite(t *testing.T) {
 	year := first.Year()
 	through := last.AddDate(0, 0, 1).Format(protocol.TimeLayout)
 	rows := append(coverageTestMinutes(t, first), coverageTestMinutes(t, last)...)
-	if err := s.SaveMinuteFallbackComplete(code, year, from, through, rows); err != nil {
+	if err := s.Bars().SaveMinuteFallbackComplete(code, year, from, through, rows); err != nil {
 		t.Fatal(err)
 	}
 	writeFrom := date + " 13:01"
 	check := func(wantThrough string, wantRows int) {
 		t.Helper()
-		mark, err := s.QueryMinuteCoverage(code, year)
+		mark, err := s.Bars().QueryMinuteCoverage(code, year)
 		if err != nil || mark == nil || mark.From != from || mark.Through != wantThrough {
 			t.Fatalf("覆盖=%+v, err=%v", mark, err)
 		}
-		rows, err := s.QueryMinute(code, "", "")
+		rows, err := s.Bars().QueryMinute(code, "", "")
 		if err != nil || len(rows) != wantRows {
 			t.Fatalf("分钟数=%d, err=%v", len(rows), err)
 		}
 		t.Logf("覆盖=%s 至 %s, 分钟数=%d", mark.From, mark.Through, len(rows))
 	}
-	if err := s.SaveMinute(code, year, writeFrom, rows[241+121:]); err != nil {
+	if err := s.Bars().SaveMinute(code, year, writeFrom, rows[241+121:]); err != nil {
 		t.Fatal(err)
 	}
 	check(through, 482)
 	bad := []*model.KlineMinute{{Time: writeFrom, Volume: 450}, {Time: writeFrom, Volume: 500}}
-	if err := s.SaveMinute(code, year, writeFrom, bad); err == nil {
+	if err := s.Bars().SaveMinute(code, year, writeFrom, bad); err == nil {
 		t.Fatal("重复时间应当回滚")
 	}
 	check(through, 482)
 	native := &model.KlineMinute{Time: writeFrom, Volume: 400}
-	if err := s.SaveMinute(code, year, writeFrom, []*model.KlineMinute{native}); err != nil {
+	if err := s.Bars().SaveMinute(code, year, writeFrom, []*model.KlineMinute{native}); err != nil {
 		t.Fatal(err)
 	}
 	check(writeFrom, 241+122)
-	done, err := s.MinuteYearComplete(code, year, from)
+	done, err := s.Bars().MinuteYearComplete(code, year, from)
 	if err != nil || done {
 		t.Fatalf("重写后年度完成=%v, err=%v", done, err)
 	}
@@ -254,11 +254,11 @@ func TestMinuteCoverageAcceptsCompleteNativeCorrection(t *testing.T) {
 	if err := pullMinutes(s, code, day.AddDate(0, 0, 1).Add(16*time.Hour), fetch, fallback); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := s.QueryMinute(code, date+" 00:00", date+" 15:00")
+	stored, err := s.Bars().QueryMinute(code, date+" 00:00", date+" 15:00")
 	if err != nil || len(stored) != 241 || stored[240].Source != "" || stored[240].Volume != 100 || tradeCalls != 0 {
 		t.Fatalf("原生更正未落库: 分钟数=%d, 分笔请求=%d, err=%v", len(stored), tradeCalls, err)
 	}
-	mark, err := s.QueryMinuteCoverage(code, day.Year())
+	mark, err := s.Bars().QueryMinuteCoverage(code, day.Year())
 	if err != nil || !minuteDayCovered(mark, date) {
 		t.Fatalf("覆盖=%+v, err=%v", mark, err)
 	}
@@ -288,7 +288,7 @@ func TestMinuteCoverageRejectsOffGridMinutes(t *testing.T) {
 				},
 				trades: testDayTrades(func(time.Time) (protocol.Trades, error) { return trades, nil }),
 			}
-			good := []*model.KlineMinute{{Time: date + " 09:31", Volume: 500, Close: 10}}
+			good := []*model.KlineMinute{{Time: date + " 09:31", Volume: 500, Close: 10, Amount: testAmount(5000)}}
 			if fullDay {
 				var err error
 				good, err = tradesToMinutes(day, trades, 1000, protocol.StockRules())
@@ -302,7 +302,7 @@ func TestMinuteCoverageRejectsOffGridMinutes(t *testing.T) {
 			bad := append(append([]*model.KlineMinute(nil), good...), &model.KlineMinute{Time: date + " 13:00", Volume: 400, Close: 10})
 			check := func(wantRows int, wantVolume int64, wantDone bool) {
 				t.Helper()
-				rows, err := s.QueryMinute(code, date+" 00:00", date+" 23:59")
+				rows, err := s.Bars().QueryMinute(code, date+" 00:00", date+" 23:59")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -310,7 +310,7 @@ func TestMinuteCoverageRejectsOffGridMinutes(t *testing.T) {
 				for _, row := range rows {
 					volume += row.Volume
 				}
-				done, err := s.MinuteYearComplete(code, day.Year(), day.Format(protocol.TimeLayout))
+				done, err := s.Bars().MinuteYearComplete(code, day.Year(), day.Format(protocol.TimeLayout))
 				if err != nil || len(rows) != wantRows || volume != wantVolume || done != wantDone {
 					t.Fatalf("分钟=%d, 股数=%d, 年度完成=%v, err=%v", len(rows), volume, done, err)
 				}
@@ -342,7 +342,7 @@ func TestMinuteCoveragePreservesStoredOffGridMinutes(t *testing.T) {
 	date := day.Format(time.DateOnly)
 	rows := coverageTestMinutes(t, day)
 	offGrid := &model.KlineMinute{Time: date + " 13:00", Volume: 400}
-	if err := s.SaveMinute(code, day.Year(), rows[0].Time, append(rows, offGrid)); err != nil {
+	if err := s.Bars().SaveMinute(code, day.Year(), rows[0].Time, append(rows, offGrid)); err != nil {
 		t.Fatal(err)
 	}
 	f := &minuteFallback{
@@ -359,11 +359,11 @@ func TestMinuteCoveragePreservesStoredOffGridMinutes(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), offGrid.Time) {
 		t.Fatalf("未报告库内异常分钟 %s: %v", offGrid.Time, err)
 	}
-	existing, err := s.QueryMinute(code, offGrid.Time, offGrid.Time)
+	existing, err := s.Bars().QueryMinute(code, offGrid.Time, offGrid.Time)
 	if err != nil || len(existing) != 1 || existing[0].Volume != offGrid.Volume {
 		t.Fatalf("库内异常原始记录应保留: %v, err=%v", existing, err)
 	}
-	mark, err := s.QueryMinuteCoverage(code, day.Year())
+	mark, err := s.Bars().QueryMinuteCoverage(code, day.Year())
 	if err != nil || mark != nil {
 		t.Fatalf("库内异常分钟不应获得覆盖标记: %+v, err=%v", mark, err)
 	}
@@ -377,7 +377,7 @@ func TestMinuteCoverageRecoversStoredOffGridMinutes(t *testing.T) {
 	early := &model.KlineMinute{Time: date + " 09:29", Volume: 100}
 	noon := &model.KlineMinute{Time: date + " 13:00", Volume: 400}
 	stored := append([]*model.KlineMinute{previous, early, noon}, coverageTestMinutes(t, day)...)
-	if err := s.SaveMinute(code, day.Year(), previous.Time, stored); err != nil {
+	if err := s.Bars().SaveMinute(code, day.Year(), previous.Time, stored); err != nil {
 		t.Fatal(err)
 	}
 	native := coverageTestMinutes(t, day)
@@ -399,7 +399,7 @@ func TestMinuteCoverageRecoversStoredOffGridMinutes(t *testing.T) {
 	}
 	check := func(count int, volume int64, source string, complete bool) {
 		t.Helper()
-		rows, err := s.QueryMinute(code, date+" 00:00", date+" 23:59")
+		rows, err := s.Bars().QueryMinute(code, date+" 00:00", date+" 23:59")
 		if err != nil || len(rows) != count {
 			t.Fatalf("整日分钟数=%d, err=%v, 预期=%d", len(rows), err, count)
 		}
@@ -413,11 +413,11 @@ func TestMinuteCoverageRecoversStoredOffGridMinutes(t *testing.T) {
 				t.Fatalf("证据不足时原有合成记录被替换: %+v", row)
 			}
 		}
-		done, err := s.MinuteYearComplete(code, day.Year(), day.Format(protocol.TimeLayout))
+		done, err := s.Bars().MinuteYearComplete(code, day.Year(), day.Format(protocol.TimeLayout))
 		if err != nil || total != volume || rows[len(rows)-1].Source != source || done != complete {
 			t.Fatalf("整日股数=%d, 末条来源=%q, 年度完成=%t, err=%v", total, rows[len(rows)-1].Source, done, err)
 		}
-		earlier, err := s.QueryMinute(code, previous.Time, previous.Time)
+		earlier, err := s.Bars().QueryMinute(code, previous.Time, previous.Time)
 		if err != nil || len(earlier) != 1 || earlier[0].Volume != previous.Volume {
 			t.Fatalf("扫描范围前的记录发生变化: %+v, err=%v", earlier, err)
 		}
@@ -475,7 +475,7 @@ func TestMinuteFallbackWritesOnlyItsSnapshot(t *testing.T) {
 			if !tc.publish {
 				stored = append(stored, later)
 			}
-			if err := s.SaveMinute(code, day.Year(), date+" 00:00", stored); err != nil {
+			if err := s.Bars().SaveMinute(code, day.Year(), date+" 00:00", stored); err != nil {
 				t.Fatal(err)
 			}
 			publish := tc.publish
@@ -484,7 +484,7 @@ func TestMinuteFallbackWritesOnlyItsSnapshot(t *testing.T) {
 				days: func(time.Time) ([]tdx.Kline, error) {
 					if publish {
 						publish = false
-						if err := s.SaveMinute(code, day.Year(), later.Time, []*model.KlineMinute{later}); err != nil {
+						if err := s.Bars().SaveMinute(code, day.Year(), later.Time, []*model.KlineMinute{later}); err != nil {
 							return nil, err
 						}
 					}
@@ -494,15 +494,15 @@ func TestMinuteFallbackWritesOnlyItsSnapshot(t *testing.T) {
 			fetch := func(string) ([]*model.KlineMinute, error) { return native, nil }
 			check := func(wantRows int, wantCovered bool) {
 				t.Helper()
-				preserved, err := s.QueryMinute(code, later.Time, later.Time)
+				preserved, err := s.Bars().QueryMinute(code, later.Time, later.Time)
 				if err != nil || len(preserved) != 1 || preserved[0].Volume != later.Volume || preserved[0].Close != later.Close {
 					t.Fatalf("后续分钟丢失或被修改: %+v, err=%v", preserved, err)
 				}
-				recovered, err := s.QueryMinute(code, date+" 00:00", date+" 23:59")
+				recovered, err := s.Bars().QueryMinute(code, date+" 00:00", date+" 23:59")
 				if err != nil || len(recovered) != wantRows {
 					t.Fatalf("修复日分钟=%d, 期望=%d, err=%v", len(recovered), wantRows, err)
 				}
-				mark, err := s.QueryMinuteCoverage(code, day.Year())
+				mark, err := s.Bars().QueryMinuteCoverage(code, day.Year())
 				if err != nil || minuteDayCovered(mark, date) != wantCovered {
 					t.Fatalf("修复日覆盖=%+v, err=%v", mark, err)
 				}
@@ -556,7 +556,7 @@ func TestMinuteFetchPreservesConcurrentCorrection(t *testing.T) {
 		row.Source = ""
 		row.Open, row.High, row.Low, row.Close = 10, 10, 10, 10
 	}
-	if err := s.SaveMinute(code, day.Year(), fetched[0].Time, fetched); err != nil {
+	if err := s.Bars().SaveMinute(code, day.Year(), fetched[0].Time, fetched); err != nil {
 		t.Fatal(err)
 	}
 	newer := *fetched[len(fetched)-1]
@@ -571,12 +571,12 @@ func TestMinuteFetchPreservesConcurrentCorrection(t *testing.T) {
 	}
 	pullErr := pullMinutes(s, code, day.AddDate(0, 0, 1), func(string) ([]*model.KlineMinute, error) {
 		// Simulate a newer writer committing after the source snapshot was fixed but before fetch returns it.
-		if err := s.SaveMinute(code, day.Year(), newer.Time, []*model.KlineMinute{&newer}); err != nil {
+		if err := s.Bars().SaveMinute(code, day.Year(), newer.Time, []*model.KlineMinute{&newer}); err != nil {
 			return nil, err
 		}
 		return fetched, nil
 	}, fallback)
-	stored, err := s.QueryMinute(code, newer.Time, newer.Time)
+	stored, err := s.Bars().QueryMinute(code, newer.Time, newer.Time)
 	if err != nil || len(stored) != 1 {
 		t.Fatalf("read back: %v, %v", stored, err)
 	}
@@ -613,7 +613,7 @@ func TestNativeHistoryPreservesIncompleteDays(t *testing.T) {
 	}
 	read := func() []*model.KlineMinute {
 		t.Helper()
-		rows, err := s.QueryMinute(code, "2025-12-30 00:00", "2025-12-30 23:59")
+		rows, err := s.Bars().QueryMinute(code, "2025-12-30 00:00", "2025-12-30 23:59")
 		if err != nil || len(rows) != 241 {
 			t.Fatal(len(rows), err)
 		}
@@ -652,7 +652,7 @@ func TestNativeHistoryPreservesIncompleteDays(t *testing.T) {
 		if !reflect.DeepEqual(read(), want) {
 			t.Fatalf("缺口 %d 时旧合成日有误", gap)
 		}
-		if done, err := s.MinuteYearComplete(code, 2025, s.Start().Format(protocol.TimeLayout)); err != nil || done != (gap < 0) {
+		if done, err := s.Bars().MinuteYearComplete(code, 2025, s.Start().Format(protocol.TimeLayout)); err != nil || done != (gap < 0) {
 			t.Fatal(gap, done, err)
 		}
 	}
@@ -672,7 +672,7 @@ func TestNativeHistoryChecksSyntheticPrefixBeforeCompletion(t *testing.T) {
 				}
 			}
 			want := append(append(first, middle...), last...)
-			if err := s.SaveMinute(code, 2025, "", want); err != nil {
+			if err := s.Bars().SaveMinute(code, 2025, "", want); err != nil {
 				t.Fatal(err)
 			}
 			// 第一轮仅返回最后一天的修订值。前两天应参与范围判断，但不应重写。
@@ -690,11 +690,11 @@ func TestNativeHistoryChecksSyntheticPrefixBeforeCompletion(t *testing.T) {
 				if err != nil || result.Saved != len(batch) {
 					t.Fatal(result, err)
 				}
-				rows, err := s.QueryMinute(code, "", "")
+				rows, err := s.Bars().QueryMinute(code, "", "")
 				if err != nil || !reflect.DeepEqual(rows, want) {
 					t.Fatal("请求前缀或原生修订值有误", len(rows), err)
 				}
-				if done, err := s.MinuteYearComplete(code, 2025, from); err != nil || done != complete {
+				if done, err := s.Bars().MinuteYearComplete(code, 2025, from); err != nil || done != complete {
 					t.Fatalf("年度完成=%t，预期 %t，err=%v", done, complete, err)
 				}
 			}
@@ -713,7 +713,7 @@ func TestNativeHistoryChecksSyntheticPrefixBeforeCompletion(t *testing.T) {
 func TestNativeHistoryRetainsUnreturnedMinutes(t *testing.T) {
 	s, code := coverageTestService(t, "20251230")
 	old := []*model.KlineMinute{{Time: "2025-12-30 09:32", Close: 12}, {Time: "2025-12-31 15:00", Close: 13}}
-	if err := s.SaveMinute(code, 2025, "", old); err != nil {
+	if err := s.Bars().SaveMinute(code, 2025, "", old); err != nil {
 		t.Fatal(err)
 	}
 	fetch := func(string) ([]*model.KlineMinute, error) {
@@ -722,7 +722,7 @@ func TestNativeHistoryRetainsUnreturnedMinutes(t *testing.T) {
 	if err := pullMinutes(s, code, s.Start().AddDate(0, 0, 7), fetch, nil); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 4 || !reflect.DeepEqual([]*model.KlineMinute{rows[1], rows[3]}, old) {
 		t.Fatal(rows, err)
 	}
@@ -732,7 +732,7 @@ func TestMinuteRecheckKeepsFailedDayAndCommitsOtherDays(t *testing.T) {
 	s, code := coverageTestService(t, "20251230")
 	day := s.Start()
 	old := coverageTestMinutes(t, day)
-	if err := s.SaveMinute(code, 2025, "", old); err != nil {
+	if err := s.Bars().SaveMinute(code, 2025, "", old); err != nil {
 		t.Fatal(err)
 	}
 	now := day.AddDate(0, 0, 7)
@@ -759,11 +759,11 @@ func TestMinuteRecheckKeepsFailedDayAndCommitsOtherDays(t *testing.T) {
 		if fail && !errors.Is(err, network) || !fail && (err == nil || !strings.Contains(err.Error(), "原生 900 股，分笔 400 股")) {
 			t.Fatal(err)
 		}
-		rows, err := s.QueryMinute(code, "", "")
+		rows, err := s.Bars().QueryMinute(code, "", "")
 		if err != nil || len(rows) != 482 || !reflect.DeepEqual(rows[:241], old) || !reflect.DeepEqual(rows[241:], coverageTestMinutes(t, day.AddDate(0, 0, 1))) {
 			t.Fatal("失败日应恢复，其他日期仍可提交", len(rows), err)
 		}
-		if mark, err := s.QueryMinuteCoverage(code, 2025); err != nil || mark != nil {
+		if mark, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || mark != nil {
 			t.Fatal(mark, err)
 		}
 	}
@@ -772,7 +772,7 @@ func TestMinuteRecheckKeepsFailedDayAndCommitsOtherDays(t *testing.T) {
 	if err := pullMinutes(s, code, now, fetch, f); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryMinute(code, bad.Time, bad.Time)
+	rows, err := s.Bars().QueryMinute(code, bad.Time, bad.Time)
 	if err != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0], bad) {
 		t.Fatal(rows, err)
 	}
@@ -795,17 +795,17 @@ func TestFuturesMinuteSnapshot(t *testing.T) {
 			early := &model.KlineMinute{Time: "2026-01-02 00:00", Close: 2}
 			old := &model.KlineMinute{Time: night, Close: 1}
 			corrected := &model.KlineMinute{Time: night, Close: 4}
-			if err := s.SaveMinute(code, 2026, "", []*model.KlineMinute{early, old}); err != nil {
+			if err := s.Bars().SaveMinute(code, 2026, "", []*model.KlineMinute{early, old}); err != nil {
 				t.Fatal(err)
 			}
 			result, err := pullMinutesResult(s, code, tc.now, func(string) ([]*model.KlineMinute, error) {
 				// 远端请求尚未返回时，另一写入方更正夜盘。
-				return []*model.KlineMinute{old}, s.SaveMinute(code, 2026, night, []*model.KlineMinute{corrected})
+				return []*model.KlineMinute{old}, s.Bars().SaveMinute(code, 2026, night, []*model.KlineMinute{corrected})
 			}, nil)
 			if !errors.Is(err, storage.ErrMinuteRangeChanged) || result.Saved != 0 {
 				t.Fatalf("快照冲突时不应提交 %+v, %v", result, err)
 			}
-			if cov, err := s.QueryMinuteCoverage(code, 2026); err != nil || cov != nil {
+			if cov, err := s.Bars().QueryMinuteCoverage(code, 2026); err != nil || cov != nil {
 				t.Fatal("冲突后错误标记完成", cov, err)
 			}
 			day := &model.KlineMinute{Time: "2026-01-02 09:01", Close: 3}
@@ -814,11 +814,11 @@ func TestFuturesMinuteSnapshot(t *testing.T) {
 			}, nil); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := s.QueryMinute(code, "", "")
+			rows, err := s.Bars().QueryMinute(code, "", "")
 			if err != nil || !reflect.DeepEqual(rows, []*model.KlineMinute{early, day, corrected}) {
 				t.Fatalf("重试未保留凌晨、日盘和更正后的夜盘 %+v, %v", rows, err)
 			}
-			if done, err := s.MinuteYearComplete(code, 2026, "2026-01-01 00:00"); err != nil || done != tc.historical {
+			if done, err := s.Bars().MinuteYearComplete(code, 2026, "2026-01-01 00:00"); err != nil || done != tc.historical {
 				t.Fatal("历史扫描标记错误", done, err)
 			}
 		})
@@ -849,7 +849,7 @@ func TestFuturesMinuteConcurrentAppend(t *testing.T) {
 	}
 	defer s.Close()
 	night := &model.KlineMinute{Time: "2026-12-11 23:59", Close: 1}
-	if err := s.SaveMinute(code, 2026, "", []*model.KlineMinute{night}); err != nil {
+	if err := s.Bars().SaveMinute(code, 2026, "", []*model.KlineMinute{night}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 14, 15, 30, 0, 0, protocol.Location())

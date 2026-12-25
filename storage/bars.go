@@ -45,6 +45,22 @@ type DayTailStore interface {
 	ReplaceDayTail(code model.Code, from string, previous *model.KlineDay, rows []*model.KlineDay) error
 }
 
+// ErrDayRangeChanged 表示日线区间已变化，须重新读取后再试。
+var ErrDayRangeChanged = errors.New("日线区间已变化")
+
+// DayRange 的两个日期均包含。Previous 是按时间升序的整个区间快照。
+// Rows 只包含需要写入的交易日，未列出的日期保持不变。
+type DayRange struct {
+	From, Through  string
+	Previous, Rows []*model.KlineDay
+}
+
+// DayRangeStore 在同一事务中核对完整快照并按日期合并，冲突时返回
+// ErrDayRangeChanged。拒绝越界和重复日期，空批次不写入。
+type DayRangeStore interface {
+	ApplyDayRange(code model.Code, batch DayRange) error
+}
+
 // ErrMinuteRangeChanged 表示快照已变化，调用方须重新读取后再试。
 var ErrMinuteRangeChanged = errors.New("分钟范围或覆盖状态已变化")
 

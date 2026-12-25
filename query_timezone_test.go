@@ -16,7 +16,7 @@ func TestQueryMinuteUsesSourceCalendar(t *testing.T) {
 		if value[:4] == "2026" {
 			year = 2026
 		}
-		if err := s.SaveMinute(code, year, "", []*model.KlineMinute{{Time: value, Close: 10}}); err != nil {
+		if err := s.Bars().SaveMinute(code, year, "", []*model.KlineMinute{{Time: value, Close: 10}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -25,7 +25,7 @@ func TestQueryMinuteUsesSourceCalendar(t *testing.T) {
 	for _, loc := range []*time.Location{time.UTC, protocol.Location(), time.FixedZone("west", -5*3600)} {
 		time.Local = loc
 		for _, bounds := range [][2]string{{"", ""}, {"2025-12-31 23:59", "2026-01-01 00:01"}, {"", "2026-01-01 00:01"}, {"2025-12-31 23:59", ""}} {
-			rows, err := s.QueryMinute(code, bounds[0], bounds[1])
+			rows, err := s.Bars().QueryMinute(code, bounds[0], bounds[1])
 			if err != nil || len(rows) != 2 || rows[0].Time != "2025-12-31 23:59" || rows[1].Time != "2026-01-01 00:01" {
 				t.Fatalf("host=%s rows=%v err=%v", loc, rows, err)
 			}

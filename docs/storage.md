@@ -4,7 +4,7 @@
 
 ## MySQL 接入
 
-调用 `mysql.New(dsn)` 并将返回的 `*mysql.Store` 传给 `pull.Config.Store`。支持 `DayTailStore`、`MinuteRangeStore` 和 `DefinitionStore`。元数据快照方法与下文 SQLite 示例相同。日线按市场和品类分表，分钟再按源年份分表。其他布局由应用实现 `storage.BarStore`。建表、权限与隔离测试见 [MySQL 使用说明](../storage/mysql/README.md)。
+调用 `mysql.New(dsn)` 并将返回的 `*mysql.Store` 传给 `pull.Config.Store`。支持 `DayTailStore`、`DayRangeStore`、`MinuteRangeStore` 和 `DefinitionStore`。元数据快照方法与下文 SQLite 示例相同。日线按市场和品类分表，分钟再按源年份分表。其他布局由应用实现 `storage.BarStore`。建表、权限与隔离测试见 [MySQL 使用说明](../storage/mysql/README.md)。
 
 ## SQLite 接入
 
@@ -54,7 +54,10 @@ KlineDay／KlineMinute.Amount 与统一 Client 一样使用 *float64，nil 为�
 - SaveDay、SaveMinute 原子删除指定证券 Time>=from 的尾部后插入；from 为空表示覆盖全部日线或指定年分钟。空切片不删除行情或写覆盖状态。
 - 日线增量优先使用可选的 `storage.DayTailStore`。请求前通过 `LastDay` 读取最后一根，空表返回 nil。提交时，`ReplaceDayTail` 在同一事务中核对末条记录的时间、四价、量和金额（含空值状态），再替换本次响应实际覆盖的尾部。快照不同返回 `storage.ErrDayTailChanged`，保留当前数据。替换起点不早于快照末日，写入行不得早于替换起点。SQLite 和 MySQL 已实现该接口。其他后端如仅提供 `SaveDay`，同一证券的日线写入须由调用方串行执行。
 - SaveMinute 同时提交分钟线和覆盖状态。实际写入起点 from 可以晚于 coverage.From。普通写入新增、更改或删除核验范围内的记录时，分笔覆盖只保留最早变更之前的前缀。原样重写保留覆盖。
-- 设置 `pull.Config.EndAt` 时，所有市场都需要 `storage.MinuteRangeStore`。每年使用请求区间与该源年份的交集，截止边界为结束日次日零点或次年零点中较早者。原生回补不新建年度覆盖标记。未设置 `EndAt` 时原有存储要求不变。
+- 设置 `pull.Config.EndAt` 并启用日线时，存储需实现 `storage.DayRangeStore`。请求前用 QueryDay 读取闭区间 [From, Through]。ApplyDayRange 在同一事务内核对整个区间和 Previous，空值状态也须一致。有差异返回 `storage.ErrDayRangeChanged`。只写 Rows 中的日期，拒绝越界或重复日期，保留其余日期。空批次不写。
+- `InsertOnly` 在增量日线中要求 `DayTailStore`，在分钟中要求 `MinuteRangeStore`。pull 在提交前排除已有日线，分钟完整结果保留已有记录的所有字段。提交时仍需校验快照。若只插入时保留了本地记录，原生扫描和分笔补线均不新增年度完成标记，以免阻止后续默认模式接收更正。
+- 分笔覆盖不记录写入模式。若已有核验范围未到年末，本次从更晚日期扫到年末且两段相接或重叠，前段可能保留了旧价。因此两种模式均将本次覆盖截止限制到末根分钟的下一分钟。`InsertOnly` 保留旧分钟或与已有核验范围相接、重叠时也遵循该限制。若已有覆盖已到年末且与本次相接或重叠，`InsertOnly` 不提交新标记，由存储按实际写入保留有效范围。
+- 设置 `pull.Config.EndAt` 并启用分钟时，存储需要 `storage.MinuteRangeStore`。每年使用请求区间与该源年份的交集，截止边界为结束日次日零点或次年零点中较早者。原生回补不新建年度覆盖标记。默认增量模式的存储要求不变。
 - 分笔兜底使用 `storage.MinuteRangeStore.ReplaceMinuteRange`。替换范围为 `[From, Before)`，覆盖截止与替换截止分别管理。实现须在同一事务内检查该范围的原分钟快照及旧覆盖，然后替换分钟并更新覆盖。快照有变化时返回 `storage.ErrMinuteRangeChanged`，等待读取新快照后重试。区间外分钟保留，直接调用 SaveMinute 时仍按删尾契约执行。
 - 所有内置适配器的普通分钟同步在 SQLite、MySQL 和实现 `MinuteRangeStore` 的自定义存储中也使用上述快照校验。替换从当年请求起点开始，`Before` 为次年 1 月 1 日 00:00，包含本次响应遗漏的本地记录。从连续交易首分钟续跑时，支持竞价拆分的品种将竞价分钟一并纳入快照。SQLite 保留已核对且未变的前缀。增量批次的 `Coverage` 为空。原生历史扫描完成时，`Coverage` 只设置与批次起点相同的 `From`，须与该年分钟在同一事务内保存。仅实现 `BarStore` 的后端仍走 `SaveMinute`，同一品种同一年的并发写入由调用方协调。
 - 原生覆盖区间按现有语义合并。分笔兜底只合并 `IntradayVolumeChecked` 相同且相接或重叠的有效区间。该字段表示盘中分笔量与日线匹配，合并后钟面完整且盘中总量一致。SQLite 旧分笔标记在升级后按未核验读取。启用分笔兜底的自定义 BarStore 须持久化该字段，实现分笔覆盖的合并和失效，并在迁移时使此前未核对整日钟面的标记失效。空历史扫描的 7 天复查、更早请求范围和时钟回退检查由 pull 处理，后端只保存 From、CheckedAt。

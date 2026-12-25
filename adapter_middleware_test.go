@@ -74,10 +74,10 @@ func TestMinuteMiddlewareSharedTrades(t *testing.T) {
 	if len(c.requests) != 1 || c.requests["20250106"] != 1 {
 		t.Fatal(c.requests)
 	}
-	if rows, err := s.QueryMinute(code, "", ""); err != nil || len(rows) != 0 {
+	if rows, err := s.Bars().QueryMinute(code, "", ""); err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
-	if mark, err := s.QueryMinuteCoverage(code, 2025); err != nil || mark != nil {
+	if mark, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || mark != nil {
 		t.Fatal(mark, err)
 	}
 	c.fail = nil
@@ -89,7 +89,7 @@ func TestMinuteMiddlewareSharedTrades(t *testing.T) {
 	if len(c.requests) != 2 || c.requests["20250106"] != 1 || c.requests["20250107"] != 1 {
 		t.Fatal(c.requests)
 	}
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 482 || result.Fetched != 2 || result.Saved != 482 {
 		t.Fatal(len(rows), result, err)
 	}
@@ -101,7 +101,7 @@ func TestMinuteMiddlewareSharedTrades(t *testing.T) {
 	if rows[121].Source != model.MinuteSourceTrade || rows[121].Volume != 400 || rows[241].Source != model.MinuteSourceTrade || rows[241].Volume != 100 {
 		t.Fatal(rows[121], rows[241])
 	}
-	if mark, err := s.QueryMinuteCoverage(code, 2025); err != nil || !minuteDayCovered(mark, "2025-01-07") {
+	if mark, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || !minuteDayCovered(mark, "2025-01-07") {
 		t.Fatal(mark, err)
 	}
 	t.Logf("requests=%v fetched=%d saved=%d", c.requests, result.Fetched, result.Saved)
@@ -121,7 +121,7 @@ func TestMinuteRegistrationChangeDuringFetch(t *testing.T) {
 	if err == nil {
 		t.Fatal("配置切换时仍然提交了旧批次")
 	}
-	if rows, err := s.QueryMinute(code, "", ""); err != nil || len(rows) != 0 {
+	if rows, err := s.Bars().QueryMinute(code, "", ""); err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
 }
@@ -165,7 +165,7 @@ func TestMinuteRegistrationChangeRetry(t *testing.T) {
 			s := minuteTestService(t, cfg)
 			c.service = s
 			err := s.Update(true)
-			rows, readErr := s.QueryMinute(code, "", "")
+			rows, readErr := s.Bars().QueryMinute(code, "", "")
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
@@ -279,7 +279,7 @@ func TestUpdateScopesMinuteMiddlewares(t *testing.T) {
 	}
 	update(1)
 	update(1)
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 1 || rows[0].Time != "2025-01-06 09:31" || rows[0].Volume != 600 || len(c.requests) != 0 {
 		t.Fatal(rows, c.requests, err)
 	}
@@ -290,11 +290,11 @@ func TestUpdateScopesMinuteMiddlewares(t *testing.T) {
 	}
 	update(2)
 	update(2)
-	rows, err = s.QueryMinute(code, "", "")
+	rows, err = s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 482 || rows[0].Time != "2025-01-06 09:30" || c.requests["20250106"] != 1 || c.requests["20250107"] != 1 {
 		t.Fatal(len(rows), c.requests, err)
 	}
-	if mark, err := s.QueryMinuteCoverage(code, 2025); err != nil || mark == nil || !mark.TradeFallback {
+	if mark, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || mark == nil || !mark.TradeFallback {
 		t.Fatal(mark, err)
 	}
 }

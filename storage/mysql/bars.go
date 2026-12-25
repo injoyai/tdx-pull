@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/injoyai/tdx-pull/model"
@@ -69,6 +70,45 @@ func (s *Store) QueryDay(c model.Code, start, end string) ([]*model.KlineDay, er
 		return nil, nil
 	}
 	return rows, err
+}
+
+func (s *Store) ApplyDayRange(c model.Code, b storage.DayRange) error {
+	if len(b.Rows) == 0 {
+		return nil
+	}
+	table, err := dayTable(c)
+	if err != nil {
+		return err
+	}
+	if err := barwrite.ValidateDayRange(b); err != nil {
+		return err
+	}
+	if err := s.prepare(table, dayColumns); err != nil {
+		return err
+	}
+	return s.write(context.Background(), c, 0, func(tx *sql.Tx) error {
+		current, err := queryDays(tx, table, c, b.From, b.Through)
+		if err != nil {
+			return err
+		}
+		keys, err := barwrite.DayReplacements(b, current)
+		if err != nil {
+			return err
+		}
+		for len(keys) > 0 {
+			n := min(len(keys), batchSize)
+			args := []any{c.Market, c.Code}
+			for _, key := range keys[:n] {
+				args = append(args, key)
+			}
+			stmt := "DELETE FROM " + quote(table) + securityFilter + " AND stamp IN (?" + strings.Repeat(",?", n-1) + ")"
+			if _, err := tx.Exec(stmt, args...); err != nil {
+				return err
+			}
+			keys = keys[n:]
+		}
+		return insertDays(tx, table, c, b.Rows)
+	})
 }
 
 func (s *Store) SaveDay(c model.Code, from string, rows []*model.KlineDay) error {

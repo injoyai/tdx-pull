@@ -18,6 +18,7 @@ func TestMinuteCoverageRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer service.Close()
+	bars := service.Bars()
 
 	c := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	if last, err := s.LastMinuteTime(c, 2025); err != nil || last != "" || s.MinuteExists(c, 2025) {
@@ -34,14 +35,14 @@ func TestMinuteCoverageRollback(t *testing.T) {
 	if err := s.SaveMinute(c, 2025, "", ks, nil); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := service.MinuteYearComplete(c, 2025, "2025-01-01 00:00"); done || err != nil {
+	if done, err := bars.MinuteYearComplete(c, 2025, "2025-01-01 00:00"); done || err != nil {
 		t.Fatal("旧库不应算完成", done, err)
 	}
 	bad := []*model.KlineMinute{{Time: "2025-01-05 09:31", Close: 5}, {Time: "2025-01-05 09:31", Close: 6}}
-	if err := service.SaveMinuteComplete(c, 2025, "2025-01-01 00:00", bad); err == nil {
+	if err := bars.SaveMinuteComplete(c, 2025, "2025-01-01 00:00", bad); err == nil {
 		t.Fatal("重复主键应回滚")
 	}
-	if done, err := service.MinuteYearComplete(c, 2025, "2025-01-01 00:00"); done || err != nil {
+	if done, err := bars.MinuteYearComplete(c, 2025, "2025-01-01 00:00"); done || err != nil {
 		t.Fatal("失败后标记完成", done, err)
 	}
 	// 直接检查源时间记录，验证删尾操作也被事务回滚。
@@ -54,17 +55,17 @@ func TestMinuteCoverageRollback(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Close != 2 {
 		t.Fatalf("事务未回滚: %+v %v", rows, err)
 	}
-	if err := service.SaveMinuteComplete(c, 2025, "2025-01-01 00:00", ks); err != nil {
+	if err := bars.SaveMinuteComplete(c, 2025, "2025-01-01 00:00", ks); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := service.MinuteYearComplete(c, 2025, "2025-01-01 00:00"); !done || err != nil {
+	if done, err := bars.MinuteYearComplete(c, 2025, "2025-01-01 00:00"); !done || err != nil {
 		t.Fatal("提交后未完成", done, err)
 	}
-	if done, err := service.MinuteYearComplete(c, 2025, "2024-12-31 00:00"); done || err != nil {
+	if done, err := bars.MinuteYearComplete(c, 2025, "2024-12-31 00:00"); done || err != nil {
 		t.Fatal("更早区间应补拉", done, err)
 	}
 	// 服务器仅保留较新的数据时，重新认证历史区间不能删除旧本地前缀。
-	if err := service.SaveMinuteComplete(c, 2025, "2024-12-31 00:00", []*model.KlineMinute{{Time: "2025-01-05 09:32", Close: 3}}); err != nil {
+	if err := bars.SaveMinuteComplete(c, 2025, "2024-12-31 00:00", []*model.KlineMinute{{Time: "2025-01-05 09:32", Close: 3}}); err != nil {
 		t.Fatal(err)
 	}
 	db, release, err = s.openMinute(c, 2025)
@@ -76,7 +77,7 @@ func TestMinuteCoverageRollback(t *testing.T) {
 	if err != nil || len(rows) != 2 || rows[0].Time != "2025-01-05 09:31" {
 		t.Fatal("本地历史前缀丢失", rows, err)
 	}
-	if err := service.SaveMinuteComplete(c, 2024, "", nil); err != nil || s.MinuteExists(c, 2024) {
+	if err := bars.SaveMinuteComplete(c, 2024, "", nil); err != nil || s.MinuteExists(c, 2024) {
 		t.Fatal("空年份不应建库", err)
 	}
 }

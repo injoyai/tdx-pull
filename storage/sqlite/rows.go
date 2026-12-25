@@ -54,6 +54,10 @@ func writeDay(session *xorm.Session, from string, ks []*model.KlineDay) error {
 	if _, err := session.Where("Time >= ?", from).Delete(new(model.KlineDay)); err != nil {
 		return err
 	}
+	return insertDays(session, ks)
+}
+
+func insertDays(session *xorm.Session, ks []*model.KlineDay) error {
 	return insertBatch(dayCols, func(start, end int) error {
 		_, err := session.Insert(ks[start:end])
 		return err
@@ -61,18 +65,20 @@ func writeDay(session *xorm.Session, from string, ks []*model.KlineDay) error {
 }
 
 func writeMin(session *xorm.Session, batch storage.MinuteRange) error {
-	from, exclusive, ks := barwrite.Changes(batch)
-	before := batch.Before
-	condition := "Time >= ?"
-	if exclusive {
-		condition = "Time > ?"
-	}
-	del := session.Where(condition, from)
-	if before != "" {
-		del = del.And("Time < ?", before)
-	}
-	if _, err := del.Delete(new(model.KlineMinute)); err != nil {
-		return err
+	from, exclusive, onlyAdd, ks := barwrite.Changes(batch)
+	if !onlyAdd {
+		before := batch.Before
+		condition := "Time >= ?"
+		if exclusive {
+			condition = "Time > ?"
+		}
+		del := session.Where(condition, from)
+		if before != "" {
+			del = del.And("Time < ?", before)
+		}
+		if _, err := del.Delete(new(model.KlineMinute)); err != nil {
+			return err
+		}
 	}
 	return insertBatch(minCols, func(start, end int) error {
 		_, err := session.Insert(ks[start:end])
@@ -108,7 +114,7 @@ const (
 )
 
 // queryDay 按时间范围查询日线（升序）；start/end 为空字符串时表示不限制该端。
-func queryDay(db *xorm.Engine, start, end string) ([]*model.KlineDay, error) {
+func queryDay(db xorm.Interface, start, end string) ([]*model.KlineDay, error) {
 	if err := model.ValidateTimeRange(start, end, "2006-01-02"); err != nil {
 		return nil, err
 	}
@@ -128,7 +134,7 @@ func queryMin(db *xorm.Engine, start, end string) ([]*model.KlineMinute, error) 
 }
 
 // rangeQuery 构造时间范围查询条件；空字符串端点不限制。
-func rangeQuery(db *xorm.Engine, start, end string) *xorm.Session {
+func rangeQuery(db xorm.Interface, start, end string) *xorm.Session {
 	q := db.Where("")
 	if start != "" {
 		q = q.Where("Time >= ?", start)

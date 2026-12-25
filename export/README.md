@@ -16,4 +16,8 @@ return export.TradesToCSVForCode("./output/trades.csv", "sz.000001", trades.List
 - 价格和金额表头以元为单位，股票成交量为股，沪深 ETF、LOF 为份，可转债为张。直接调用 `TradesToCSV(filename, rows)` 时，成交量表头固定为股。
 - 带代码的两个导出函数会用 SDK 推断六位裸码的市场以确定单位，K 线 CSV 保留传入的代码。市场可能有歧义时请传完整代码。
 
-写入会创建父目录并覆盖同名文件。需要下载历史分笔、合成各周期分钟线并检查旧文件时，使用 [pull.Trade](../README.md#历史分笔下载与-csv-导出)。
+上述函数创建父目录并覆盖同名文件。
+
+## 年度导出
+
+使用 [export.Trade](../README.md#历史分笔下载与-csv-导出) 下载历史分笔并合成 1、5、15、30、60 分钟线。`Source` 接收 `pull.Trade`，`Dir` 指定输出目录，`CodeName` 可选。`PullYear` 导出一年，`Pull` 按年执行指定年份区间。重导前先检查日历覆盖及各文件的每日记录数，全部文件写完并关闭后才逐个替换。

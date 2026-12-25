@@ -114,7 +114,7 @@ func TestUnitsStoreUnifiedKlines(t *testing.T) {
 			if c.code != tc.request {
 				t.Fatalf("day request code = %q, want %q", c.code, tc.request)
 			}
-			days, err := s.QueryDay(code, "", "")
+			days, err := s.Bars().QueryDay(code, "", "")
 			if err != nil || len(days) != 1 {
 				t.Fatal(days, err)
 			}
@@ -129,7 +129,7 @@ func TestUnitsStoreUnifiedKlines(t *testing.T) {
 			if c.code != tc.request {
 				t.Fatalf("minute request code = %q, want %q", c.code, tc.request)
 			}
-			rows, err := s.QueryMinute(code, "", "")
+			rows, err := s.Bars().QueryMinute(code, "", "")
 			if err != nil || len(rows) != 1 {
 				t.Fatal(rows, err)
 			}

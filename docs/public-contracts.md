@@ -40,6 +40,8 @@
 
 ## Fetch 与 Unit
 
+`Service.Bars()` 返回绑定当前服务的 `pull.Bars`。各方法在访问存储前检查服务关闭、存储配置和当前任务的取消状态。保存时保留原有时间、年份和数据校验。已取得的 `Bars` 在服务关闭后也不能继续读写。应用直接使用的 `storage.BarStore` 仍由应用管理。
+
 `Service.FetchCodes/FetchGbbq/FetchWorkdays` 仅获取并校验快照，不持久化、不自动发布、不关闭注入的资源；应用明确决定保存或使用。任一错误返回零快照，不能把部分返回当作完整替换依据。支持 context 取消及现有瞬时错误重试。
 
 `FetchCodes` 默认查询全部已注册标准行情路由（内置沪深北），可明确指定范围；`FetchGbbq` 必须有非空且有效的标准证券范围，返回这些证券的完整事件历史；`FetchWorkdays` 使用上证指数已观察日线生成日历，空返回不能认证覆盖，须报错。
@@ -48,9 +50,15 @@
 
 更新时，凡是实现了 `ResultUnit` 的任务都调用对应的结果方法，与是否配置 `OnEvent` 无关。内置任务均实现了 `ResultUnit`。包装器若嵌入了 `ResultUnit` 实现并覆写普通拉取方法，也必须覆写对应的结果方法。仅实现 `Unit` 的任务仍调用普通方法，其事件中 `Result.Known=false`，零计数不能解释为无数据。
 
+## 历史分笔与导出
+
+`pull.Trade.FetchYear` 按 `Workday.RangeYear` 的顺序逐日借用连接，请求和数据日期通过 SDK 校验后才交给回调。回调在连接归还后同步执行。`TradeDay.Date` 为日历给出的日期，`Rows` 为统一分笔，`Standard` 为同一批记录的标准分笔，按只读使用。合法空响应也会回调。取消、下载错误、校验错误或回调错误都会停止后续下载，已执行的回调不回滚。
+
+`export.Trade` 负责从分笔合成分钟并导出年度 CSV。重导前检查日历覆盖和各文件每日记录数。全部临时文件写完后逐文件替换，不提供跨文件事务。详见[年度导出规则](../README.md#历史分笔下载与-csv-导出)。
+
 ## 分钟处理
 
-`Config.MinuteSteps` 按市场路由键和品类键声明 `[]pull.MinuteStep`。构造时复制各组步骤，`Service.Config()` 返回独立副本。`Service.UseMinute(id, steps...)` 只向当前服务追加，整批成功才生效。同组不得重复内置步骤，路由和品类同时声明同一内置步骤时以首次出现为准。默认无步骤。SDK 查询和 HTTP 查询始终返回原生分钟。
+`Config.MinuteSteps` 按市场路由键和品类键声明 `[]pull.MinuteStep`。构造时复制各组步骤，`Service.Config()` 返回独立副本。`Service.UseMinute(id, steps...)` 只向当前服务追加，整批成功才生效。同组不得重复内置步骤，路由和品类同时声明同一内置步骤时以首次出现为准。默认无步骤。直接调用 SDK 查询分钟 K 线时仍返回原生分钟。
 
 `pull.SplitAuction` 使用 [SDK 的竞价拆分规则](https://github.com/injoyai/tdx/blob/v2.3.0/docs/unified-client.md#竞价拆分)。原生首分钟量额不足时仍保留竞价，扣减后的负余额记为 0。
 
@@ -80,8 +88,9 @@ err := service.UpdateWithOptions(ctx, pull.UpdateOptions{
 | `Completed/Total` | 阶段事件中为该市场已结束证券数／总数；阶段不增加计数 |
 | `Attempts` | 阶段实际调用次数，包含重试；日线失败阻止分钟时为零 |
 | `Result.Known` | 是否提供计数；旧 Unit 为 false |
-| `Result.Fetched` | 最后一次尝试的主行情扫描向保存流程返回的记录数，保存范围过滤之前；不统计协议分页流量和兜底分笔／合成数据 |
-| `Result.Saved` | 最后一次尝试中成功保存的行数，含覆盖和分笔合成。普通分钟增量中仅用于快照核对的本地前缀不计入。阶段失败时可能已有其他年份成功提交 |
+| `Result.Fetched` | 最后一次尝试的主行情扫描向保存流程返回的记录数，指定区间时只计区间内记录。普通增量含分页停止记录。不统计协议分页流量和兜底分笔／合成数据 |
+| `Result.Inserted / Updated / Retained` | 最后一次尝试中按时间键新增、字段发生变化、保留原值的记录数。以成功提交的批次及无需改动的快照为准，保留数只统计参与合并的本地记录，不代表全库 |
+| `Result.Saved` | 最后一次尝试中成功保存的行数，含覆盖和分笔合成。`InsertOnly` 只计新增行。普通分钟增量中仅用于快照核对的本地前缀不计入。阶段失败时可能已有其他年份成功提交 |
 | `Result.LatestTime` | 本次主行情扫描按交易顺序返回的最新时间，未返回则为空。跨午夜时可小于库内最大的时间键 |
 | `skipped` | Reason 明确：before_close、completed、empty_universe、covered、future_start、day_failed |
 | `no_data` | 指标已知，阶段无错误、无跳过，Fetched 和 Saved 均为零；不表示永久无数据 |
@@ -90,7 +99,7 @@ err := service.UpdateWithOptions(ctx, pull.UpdateOptions{
 
 ## 旧版本升级注意事项
 
-- 使用 tdx v2.3.0 时，HTTP 嵌套字段的量额单位及手工构造分笔的要求有变化。详见[迁移说明](v2-migration.md#升级至-tdx-v230)。
+- 使用 tdx v2.3.0 时，SDK 响应中嵌套字段的量额单位及手工构造分笔的要求有变化。详见[迁移说明](v2-migration.md#升级至-tdx-v230)。
 
 - **`protocol.Market` 有源码不兼容变更。** `Info()` 返回单条路由的 `MarketSpec`，新增 `Match(string) bool`。同一简称下的品类对象由 `protocol.Register` 一次注册。`MarketID.Info()` 仍返回聚合资料，pull 和存储仍按路由区分。自定义市场的规则构造、竞价能力和版本标识见[迁移指南](v2-migration.md#自定义市场定义变更)。
 - **连接池类型有源码不兼容变更**。旧池的工厂、回调和测试替身按[迁移指南](v2-migration.md#连接池与更新)调整。此项不改变行情字段、单位或存储格式。

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	pull "github.com/injoyai/tdx-pull"
+	"github.com/injoyai/tdx-pull/aggregate"
 	"github.com/injoyai/tdx-pull/internal/testutil"
 	"github.com/injoyai/tdx-pull/metadata"
 	"github.com/injoyai/tdx-pull/model"
@@ -160,7 +161,7 @@ func TestConsistencyUnknownExtendedAmountStorage(t *testing.T) {
 	if err := u.FetchDay(s, code); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryDay(code, "", "")
+	rows, err := s.Bars().QueryDay(code, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,7 @@ func TestConsistencyUnknownExtendedAmountStorage(t *testing.T) {
 	if err := u.FetchMinute(s, code); err != nil {
 		t.Fatal(err)
 	}
-	minutes, err := s.QueryMinute(code, "", "")
+	minutes, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,14 +206,14 @@ func TestConsistencyHongKongFundStorage(t *testing.T) {
 	if err := s.Update(true); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryDay(code, "", "")
+	rows, err := s.Bars().QueryDay(code, "", "")
 	if err != nil || len(rows) != 1 || rows[0].Close != 10 {
 		t.Fatal(rows, err)
 	}
 	if got := store.DayFile(code); !strings.HasSuffix(got, filepath.Join("hk", "fund", "day", "00823.db")) {
 		t.Fatal(got)
 	}
-	stock, err := s.QueryDay(model.Code{Market: protocol.MarketHK, Code: "00823"}, "", "")
+	stock, err := s.Bars().QueryDay(model.Code{Market: protocol.MarketHK, Code: "00823"}, "", "")
 	if err != nil || len(stock) != 0 {
 		t.Fatal("stored in wrong market", stock, err)
 	}
@@ -242,7 +243,7 @@ func TestSQLiteOvernightMinuteAggregation(t *testing.T) {
 	if err != nil || len(ms) != 3 || ms[0].Time != date+"00:00" || ms[2].Time != date+"23:59" {
 		t.Fatalf("SQLite 分钟顺序异常: %v, %v", ms, err)
 	}
-	got, err := pull.MinuteToSessions(instrument, ms, 5, []pull.TradingSession{
+	got, err := aggregate.MinuteToSessions(instrument, ms, 5, []aggregate.TradingSession{
 		{StartMinute: 21 * 60, EndMinute: 2*60 + 30},
 		{StartMinute: 9 * 60, EndMinute: 10*60 + 15},
 	})
@@ -274,11 +275,11 @@ func TestConsistencyMinuteAggregation(t *testing.T) {
 		t.Fatalf("Merge241 got %d bars, %v", len(grid), err)
 	}
 	stock := protocol.Instrument{Exchange: protocol.ExchangeSZ, Code: "000001"}
-	sessions, err := pull.MinuteToSessions(stock, minutes, 5, []pull.TradingSession{{StartMinute: 570, EndMinute: 690}})
+	sessions, err := aggregate.MinuteToSessions(stock, minutes, 5, []aggregate.TradingSession{{StartMinute: 570, EndMinute: 690}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixed, period := bars.Merge(5), pull.MinuteToPeriod(minutes, 5)
+	fixed, period := bars.Merge(5), aggregate.MinuteToPeriod(minutes, 5)
 	if len(fixed) != 3 || len(period) != 3 || len(sessions) != 3 {
 		t.Fatalf("unexpected counts %d/%d/%d", len(fixed), len(period), len(sessions))
 	}

@@ -76,6 +76,10 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pull: 无效起始日期 %q，须为 YYYYMMDD: %w", cfg.StartAt, err)
 	}
+	day, minute := cfg.Day, cfg.Minute
+	if !day && !minute {
+		day, minute = cfg.EndAt == "", true
+	}
 	var end time.Time
 	if cfg.EndAt != "" {
 		end, err = time.ParseInLocation("20060102", cfg.EndAt, protocol.Location())
@@ -86,13 +90,23 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 			start = end.AddDate(-2, 0, 0)
 		}
 		if start.Year() < 1 || start.After(end) {
-			return nil, fmt.Errorf("pull: 分钟回补起始日期无效或晚于结束日期")
+			return nil, fmt.Errorf("pull: 回补起始日期无效或晚于结束日期")
 		}
-		if cfg.Day {
-			return nil, fmt.Errorf("pull: EndAt 仅支持分钟回补，不能同时启用 Day")
+		if _, ok := cfg.Store.(storage.DayRangeStore); day && !ok {
+			return nil, fmt.Errorf("pull: 日线回补需要存储实现 storage.DayRangeStore")
 		}
+	}
+	if cfg.WriteMode != Merge && cfg.WriteMode != InsertOnly {
+		return nil, fmt.Errorf("pull: 无效 WriteMode %d", cfg.WriteMode)
+	}
+	if day && end.IsZero() && cfg.WriteMode == InsertOnly {
+		if _, ok := cfg.Store.(storage.DayTailStore); !ok {
+			return nil, fmt.Errorf("pull: 日线增量 InsertOnly 需要存储实现 storage.DayTailStore")
+		}
+	}
+	if minute && (!end.IsZero() || cfg.WriteMode == InsertOnly) {
 		if _, ok := cfg.Store.(storage.MinuteRangeStore); !ok {
-			return nil, fmt.Errorf("pull: EndAt 需要存储实现 storage.MinuteRangeStore")
+			return nil, fmt.Errorf("pull: 分钟回补或 InsertOnly 需要存储实现 storage.MinuteRangeStore")
 		}
 	}
 	// 固定配置快照；连接源等依赖仍由调用方持有，不复制其内部状态。
@@ -127,11 +141,6 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 	}
 
 	// 归一化默认值
-	day := cfg.Day
-	minute := cfg.Minute
-	if !day && !minute {
-		day, minute = end.IsZero(), true
-	}
 	goro := cfg.Goroutines
 	if goro <= 0 {
 		goro = 8
@@ -221,11 +230,11 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 		overrides:  overrides,
 	}
 	for _, u := range units {
-		if !end.IsZero() {
+		if !end.IsZero() || cfg.WriteMode == InsertOnly {
 			switch u.(type) {
 			case *stdUnit, *exUnit:
 			default:
-				return nil, fmt.Errorf("pull: 自定义 Unit %s 不支持 EndAt", u.Name())
+				return nil, fmt.Errorf("pull: 自定义 Unit %s 不支持 EndAt 或 InsertOnly", u.Name())
 			}
 		}
 		schedule, err := service.schedule(u)
@@ -532,14 +541,15 @@ func (s *Service) updateKey(prefix string) string {
 	// 配置仅含 JSON 支持的标量、切片和 map。
 	data, _ := json.Marshal(struct {
 		Dir, StartAt    string
-		EndAt           string `json:",omitempty"`
+		EndAt           string    `json:",omitempty"`
+		WriteMode       WriteMode `json:",omitempty"`
 		Day, Minute     bool
 		MinuteRules     map[string]string `json:",omitempty"`
 		Codes, Units    []string
 		UniverseVersion string                         `json:",omitempty"`
 		Schedules       map[protocol.MarketID]Schedule `json:",omitempty"`
 		Identities      map[string]string              `json:",omitempty"`
-	}{s.store.Identity(), s.cfg.StartAt, s.cfg.EndAt, s.day, s.minute, minuteRules, codes, units, s.cfg.UniverseVersion, schedules, identities})
+	}{s.store.Identity(), s.cfg.StartAt, s.cfg.EndAt, s.cfg.WriteMode, s.day, s.minute, minuteRules, codes, units, s.cfg.UniverseVersion, schedules, identities})
 	return fmt.Sprintf("%s:%x", prefix, sha256.Sum256(data))
 }
 
@@ -609,7 +619,7 @@ func (s *Service) updateUnit(u Unit) error {
 					if err == nil {
 						return nil
 					}
-					conflict := (stage == StageDay && errors.Is(err, storage.ErrDayTailChanged)) ||
+					conflict := (stage == StageDay && (errors.Is(err, storage.ErrDayTailChanged) || errors.Is(err, storage.ErrDayRangeChanged))) ||
 						(stage == StageMinute && (errors.Is(err, storage.ErrMinuteRangeChanged) || errors.Is(err, errMinuteRulesChanged)))
 					if (!conflict && !retryable(err)) || attempt+1 == s.retry {
 						return err

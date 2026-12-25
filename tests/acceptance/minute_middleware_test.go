@@ -71,6 +71,7 @@ func (s *minuteSource) GetKlineUntil(category uint8, _ string, _ func(tdx.Kline)
 	if category == protocol.TypeKlineMinute {
 		k.Time += " 09:31"
 		k.Volume = 0
+		k.Amount = new(float64)
 		k.High = 10
 	}
 	return &tdx.KlineResp{List: []tdx.Kline{k}, Count: 1}, nil
@@ -136,7 +137,7 @@ func TestExternalMinuteMiddleware(t *testing.T) {
 		if (lots == 1 && err != nil) || (lots == 2 && !errors.Is(err, rejectedMinute)) {
 			t.Fatal(lots, err)
 		}
-		rows, err := s.QueryMinute(code, "", "")
+		rows, err := s.Bars().QueryMinute(code, "", "")
 		if err != nil || src.calls != attempt+1 {
 			t.Fatal(src.calls, err)
 		}
@@ -144,7 +145,7 @@ func TestExternalMinuteMiddleware(t *testing.T) {
 			if len(rows) != 0 {
 				t.Fatalf("失败时写入 %d 根", len(rows))
 			}
-			if coverage, err := s.QueryMinuteCoverage(code, 2025); err != nil || coverage != nil {
+			if coverage, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || coverage != nil {
 				t.Fatal(coverage, err)
 			}
 			continue

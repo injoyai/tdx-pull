@@ -1,4 +1,4 @@
-package pull
+package aggregate
 
 import (
 	"slices"
@@ -27,9 +27,6 @@ func DayToPeriod(ks []*model.KlineDay, n int) []*model.KlineDay {
 		end := start + min(n, len(ks)-start)
 		k := *ks[start]
 		for _, v := range ks[start+1 : end] {
-			if k.Open == 0 {
-				k.Open = v.Open
-			}
 			k.High, k.Low = max(k.High, v.High), min(k.Low, v.Low)
 			k.Time, k.Close = v.Time, v.Close
 			k.Volume += v.Volume

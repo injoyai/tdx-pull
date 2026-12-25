@@ -1,14 +1,17 @@
-# tdx-pull 行情同步与存储
+# tdx-pull 行情同步库
 
-`tdx-pull` 使用 [tdx SDK](https://github.com/injoyai/tdx) 查询行情。根包名为 `pull`。可以按证券增量保存日线和 1 分钟线，下载历史分笔，或单独获取代码、股本和交易日历快照。
+`tdx-pull` 是基于 [tdx SDK](https://github.com/injoyai/tdx) 的 Go 行情同步库，根包名为 `pull`。应用指定证券范围、存储和执行时间，`pull` 根据已有记录增量更新日线和 1 分钟线，处理重试并记录同步进度。可直接使用 SQLite、MySQL，或接入自有存储。
+
+只需查询一次远端行情时，可直接使用 SDK。下载历史分笔、获取元数据快照或导出 CSV 都可以单独使用，无需先同步 K 线。
 
 | 要完成的操作 | 入口 | 所需资源 |
 | --- | --- | --- |
-| 同步日线、分钟线及[回补指定区间](#指定分钟回补区间) | [pull.Service](#快速开始) | 对应市场的连接池、[行情存储](storage/README.md) |
-| 下载历史分笔并合成各周期 CSV | [pull.Trade](#历史分笔下载与-csv-导出) | 标准行情连接池、历史交易日历、输出目录 |
+| 同步日线、分钟线及[回补指定区间](#指定回补区间) | [pull.Service](#快速开始) | 对应市场的连接池、[行情存储](storage/README.md) |
+| 按交易日下载历史分笔 | [pull.Trade.FetchYear](#历史分笔下载与-csv-导出) | 标准行情连接池、历史交易日历、逐日回调 |
+| 导出年度分笔及各周期分钟 CSV | [export.Trade](export/README.md) | 分笔下载器、输出目录 |
+| 合并已有日线和分钟线 | [aggregate](#周期合并) | K 线列表，按交易时段合并时另需品种和时段 |
 | 导出已有 K 线或分笔结果 | [export](export/README.md) | SDK 返回的行情列表、输出路径 |
 | 获取快照及查询股本、复权与历史交易日 | [Service.Fetch*](#显式获取与内存查询)、[metadata](metadata/README.md) | 直接获取需标准行情连接池，内存查询只需快照 |
-| 通过 HTTP 提供行情查询或共享元数据 | [httpserver](httpserver/README.md)、[metadata/httpclient](metadata/httpclient/README.md) | 行情服务管理自己的连接池，元数据服务使用应用提供的快照 |
 | 对接自有数据库 | [model](model/README.md)、[storage](storage/README.md)、[storagetest](storage/storagetest/README.md) | 实现并验证 `storage.BarStore`，也可直接使用 [SQLite](storage/sqlite/README.md) 或 [MySQL](storage/mysql/README.md) |
 
 ## 本地安装与联调
@@ -19,7 +22,9 @@
 go get github.com/injoyai/tdx-pull@v0.1.0
 ```
 
-v0.1.0 使用 tdx v2.3.0，新增 [MySQL 存储](storage/mysql/README.md)。升级前请查看[迁移指南](docs/v2-migration.md#升级至-tdx-v230)，了解分笔和 HTTP 返回字段的量额单位变化。
+v0.1.0 使用 tdx v2.3.0，新增 [MySQL 存储](storage/mysql/README.md)。升级前请查看[迁移指南](docs/v2-migration.md#升级至-tdx-v230)，了解分笔及 K 线字段的量额单位变化。
+
+**当前源码与 v0.1.0 存在不兼容变更。** 下文示例使用当前源码。聚合、分笔导出和行情读写的调用方式已调整，HTTP 服务及客户端已移除。升级前请查看[迁移说明](docs/v2-migration.md#从-v010-升级)。
 
 需要同时调试 SDK 和同步库时，假设本地的 `tdx`、`tdx-pull` 和应用模块 `app` 在同一目录下。在三个目录的上级创建本地 Go 工作区。仅验证这两个库时可省略 `./app`。
 
@@ -79,15 +84,33 @@ func syncExample(ctx context.Context, pool tdx.ClientPool[tdx.StClient]) error {
 
 ## 历史分笔下载与 CSV 导出
 
+只需要分笔时，用 `pull.Trade` 按交易日接收数据。以下示例统计全年分笔数，不写文件。`pool` 是标准行情连接池，`calendar` 是提供 `RangeYear` 的历史交易日历，例如 `*metadata.Workday`。组件由调用方管理。
+
 ```go
-downloader := pull.NewTrade("./output/trade")
-downloader.Pool = pool
-downloader.Workday = calendar
-downloader.CodeName = codeCache.GetName // 可选，用于导出名称
-err := downloader.PullYear(ctx, 2025, "sz.000001")
+source := pull.Trade{Pool: pool, Workday: calendar}
+count := 0
+err := source.FetchYear(ctx, 2025, "sz.000001", func(day pull.TradeDay) error {
+    count += len(day.Rows)
+    return nil
+})
+if err != nil { return err }
+fmt.Println(count)
 ```
 
-`ctx` 为 `context.Context`，`Pool` 为标准行情连接池，`Workday` 为提供 RangeYear 的历史交易日历接口；缺少其中任意组件会返回错误。`CodeName` 为可选的 `func(string) string`，未提供时导出名称为空。组件由调用方维护和关闭。`PullYear` 按指定年份下载，`Pull(ctx, startYear, endYear, code)` 只执行明确年份范围（含两端）；使用标准行情分笔及沪深 241 分钟合成规则。
+每个交易日校验成功后同步回调一次，空分笔也会回调。下载失败、回调返回错误或取消时停止，已处理的日期由应用自行管理。
+
+要直接生成年度文件，导入 `github.com/injoyai/tdx-pull/export`，将同样的下载配置交给 `export.Trade`。两种方式任选其一，导出会自行下载。
+
+```go
+writer := export.Trade{
+    Source: pull.Trade{Pool: pool, Workday: calendar},
+    Dir: "./output/trade",
+    CodeName: codeCache.GetName, // 可选，省略时名称留空
+}
+return writer.PullYear(ctx, 2025, "sz.000001")
+```
+
+`PullYear` 按指定年份导出，`Pull(ctx, startYear, endYear, code)` 只执行明确年份范围（含两端）。分钟线使用标准行情分笔及沪深 241 分钟合成规则。
 
 首次导出按 `RangeYear` 实际给出的日期下载，无分笔时不创建空文件。若任一目标 CSV 已存在，日历需提供 `Status(time.Time) (bool, bool)`。第二个返回值须确认覆盖目标年每一天，当年截至北京时间今天，交易所成立前的日期除外。`metadata.Workday` 已实现该方法。覆盖不足、全年没有分笔或没有可替换旧分钟文件的盘中数据时返回错误。
 
@@ -95,9 +118,9 @@ err := downloader.PullYear(ctx, 2025, "sz.000001")
 
 同一目录、同一证券和年份由调用方串行导出。六份 CSV 先在导出目录下的临时目录中写完并关闭，再逐文件替换。下载、编码、写入失败或替换前取消都会保留旧文件。多文件替换不具备整体事务保证，若替换途中出现文件系统错误，修复后需重导该年。
 
-输出仍按 `分时成交/1分钟/5分钟/15分钟/30分钟/60分钟/{代码}-{年份}.csv` 保存，保留原表头、UTF-8 BOM、竞价和午休边界。该入口复用 [export](export/README.md) 编码，不创建 `Service` 或 SQLite 行情库；SDK 自动提供内置市场规则。旧分笔下载包已移除，调用迁移见 [v2 迁移指南](docs/v2-migration.md#历史分笔下载并入-pull)。
+输出仍按 `分时成交/1分钟/5分钟/15分钟/30分钟/60分钟/{代码}-{年份}.csv` 保存，保留原表头、UTF-8 BOM、竞价和午休边界。该入口复用 [export](export/README.md) 编码，不创建 `Service` 或 SQLite 行情库；SDK 自动提供内置市场规则。调用迁移见[历史分笔下载与导出](docs/v2-migration.md#历史分笔下载与导出)。
 
-`Trade.PullYear` 在写入该年 CSV 前完成各周期合并。若自定义日历重复返回同一交易日并产生重复分钟，合并会报错，该年的文件保持原样。
+`export.Trade.PullYear` 在写入该年 CSV 前完成各周期合并。若自定义日历重复返回同一交易日并产生重复分钟，合并会报错，该年的文件保持原样。
 
 ## 内置市场
 
@@ -178,11 +201,12 @@ fmt.Println(info.Protocol, info.Day.Category, volume)
 |---|---|---|
 | `Store` | 行情同步必填；仅获取元数据时可省略 | 无 |
 | `Codes` | 拉取代码列表（构造服务时解析市场）；空时自动发现已启用的市场 | 自动发现 |
-| `Day` / `Minute` | 是否拉日线 / 1分钟线 | 均未启用时默认拉两种，设置 `EndAt` 时只拉分钟 |
+| `Day` / `Minute` | 是否拉日线 / 1分钟线 | 两项均未选时，增量默认拉两种，回补默认只拉分钟 |
 | `MinuteSteps` | 按路由或品类配置竞价拆分、分笔补线和自定义函数 | 空，保留原生分钟 |
 | `Goroutines` | 并发数 | `8` |
 | `StartAt` | 起始日期 `YYYYMMDD` | 最近两年 |
-| `EndAt` | 分钟回补截止日 `YYYYMMDD`，包含当日 | 空，按原增量模式更新 |
+| `EndAt` | 回补截止日 `YYYYMMDD`，包含当日 | 空，按原增量模式更新 |
+| `WriteMode` | `pull.Merge` 接收更正，`pull.InsertOnly` 只补缺失时间点 | `pull.Merge` |
 | `Retry` | 每个阶段最大尝试次数，适用于瞬时错误、行情快照冲突和分钟规则变更 | `tdx.DefaultRetry` |
 | `RetryDelay` | 初始退避，指数递增、最多 30 秒；等待可取消 | `5s` |
 | `OnProgress` | 串行逐证券完成回调 | 无，默认不打印进度 |
@@ -202,27 +226,35 @@ fmt.Println(info.Protocol, info.Day.Category, volume)
 
 `StartAt` 为空时，默认从东八区当前日期往前推两年。设置 `EndAt` 后改从截止日往前推两年。日期必须是合法的 `YYYYMMDD`，开始日期不能晚于截止日。
 
-### 指定分钟回补区间
+### 指定回补区间
 
-以下示例使用调用方提供的 SQLite 行情存储和扩展连接池，按报文源日期回补 2025 年 3 月的分钟线。
+以下示例使用调用方提供的 SQLite 行情存储和扩展连接池，按报文源日期同时回补 2025 年 3 月的日线和分钟线。
 
 ```go
 s, err := pull.New(&pull.Config{
     Store: store, ExPool: exPool, Codes: []string{"us.AAPL"},
-    Minute: true, StartAt: "20250301", EndAt: "20250331",
+    Day: true, Minute: true, StartAt: "20250301", EndAt: "20250331",
 })
 if err != nil { return err }
 defer s.Close()
 return s.UpdateWithOptions(ctx, pull.UpdateOptions{AllowEarly: true, Recheck: true})
 ```
 
-两端日期均包含。回补忽略库内最新分钟、年度完成标记和空扫描缓存。`EndAt` 参与任务去重，留空时原任务键不变。常规 `Update()` 仍受收盘调度和同窗口去重约束。示例中的 `AllowEarly` 允许提前执行，`Recheck` 允许同窗口再次回补。
+只补日线时只设 `Day: true`，只补分钟时只设 `Minute: true`。两端日期均包含。回补忽略库内最新时间、年度完成标记和空扫描缓存。启用 `TradeFallback` 后，每次显式回补历史区间都会重新查询日线，发现后来补齐的交易日。已核验的完整交易日若与新日线成交量一致，可复用原有分钟。若成交量不符且仍有合成分钟，`Merge` 会重新拉取分笔，核验通过后更新合成分钟。`InsertOnly` 保留旧值并报告冲突。只设 `StartAt` 仍按增量更新，不能靠 `Recheck` 补齐库尾之前的缺口。
 
-标准行情通过一分钟分页筛选日期，仍受 16 位偏移限制。支持区间查询的扩展品种直接使用 `GetKlineRange`，其余使用 32 位偏移分页后裁剪。区间请求失败时返回错误。扩展区间默认共用一分钟超时，大区间可通过 `ctx` 指定更长的截止时间。只对区间内的分钟执行已注册的中间件。
+默认接收同一时间点的更正，保留响应遗漏的记录。要保留已有记录的全部字段，在配置中加 `WriteMode: pull.InsertOnly`，增量和回补均适用。空响应不删除行情。不同写入模式独立去重。`EndAt` 参与任务去重，留空时原任务键不变。常规 `Update()` 仍受收盘调度和同窗口去重约束。示例中的 `AllowEarly` 允许提前执行，`Recheck` 允许同窗口再次回补。
 
-沪深北原生分钟跨快照合并时，若一份仅含午休前的 11:30、另一份仅含 13:00，会用 11:30 所在快照的前后原生记录复核市场时间规则。只有四价、成交量、成交额一致且相邻时刻完整时，才保留一根 11:30。证据不足时返回冲突并保留该年原数据。同一快照同时给出两个时间时，两根都保留。分笔补线仍按整日成交量核验。
+分钟回补优先使用市场支持的 `GetKlineRange`。其他品种分页后裁剪，标准行情受 16 位偏移限制，扩展行情使用 32 位偏移。区间请求失败时返回错误。扩展区间默认共用一分钟超时，大区间可通过 `ctx` 指定更长的截止时间。只对区间内的分钟执行已注册的中间件。
 
-回补需要 `storage.MinuteRangeStore`，支持内置标准和扩展拉取实现，包括复用这些实现的注册市场。设置 `Day: true` 或选中自定义 `pull.Unit` 时，`New` 返回错误。写入逐年核对快照并替换指定范围，保留区间外和原生响应遗漏的本地分钟。原生回补不新增年度完成或空扫描标记，分笔补线只记录实际核验范围。跨年回补按年提交，后续年份失败时已成功的年份仍保留。
+沪深北原生分钟跨快照合并时，若一份仅含午休前的 11:30、另一份仅含 13:00，会用 11:30 所在快照的前后原生记录复核市场时间规则。只有四价、成交量、成交额一致且相邻时刻完整时，才将两者视为同一根。默认保留 11:30，`InsertOnly` 保留库内原时间。证据不足时返回冲突并保留该年原数据。同一快照同时给出两个时间时，两根都保留。
+
+只补竞价或首分钟其中一根时，原生补缺和分笔合成都要核对另一根的成交量和成交额，避免混用拆分前后的记录。成交量和同来源的成交额都精确比较，待核对的金额仅一侧缺失视为不匹配。原生分钟与分笔合成分钟互补时，若待补记录有成交额，先将它分别加回两侧，再按原生协议的 `float32` 精度比较拆分前的总额。待补记录没有成交额时，按该精度直接比较另一根的金额。
+
+关闭分笔补线时，若原生响应未覆盖合成日的所有旧时间点，整日保留原记录。`InsertOnly` 跳过该日的竞价配对检查，继续补入其他日期的缺失分钟。分笔补线仍按整日成交量核验。
+
+内置 SQLite 和 MySQL 均支持回补和只插入。自定义存储按周期提供[条件写入接口](docs/storage.md#行情契约)。这两项功能支持内置标准和扩展拉取实现，包括复用这些实现的注册市场。选择自定义 `pull.Unit` 时，`New` 返回错误。
+
+日线按分页取回后仅合并区间内实际返回的交易日。分钟写入逐年核对快照并替换指定范围，保留区间外和原生响应遗漏的本地分钟。原生回补不新增年度完成或空扫描标记，分笔补线只记录实际核验范围。跨年分钟回补按年提交，后续年份失败时已成功的年份仍保留。日线和分钟分别提交，分钟失败不会回滚已写入的日线。
 
 ### 显式获取与内存查询
 
@@ -264,7 +296,7 @@ cfg.OnEvent = func(e pull.Event) {
 }
 ```
 
-事件是终态结果，状态为 `skipped/no_data/success/failed`；Fetched 是最后一次尝试主扫描返回给保存流程的行数，Saved 是该尝试成功保存的行数（含覆盖），不是净新增。最新源时间保持原字符串；重试次数由 Attempts 单独提供。所有回调串行且不得同步重入更新方法。完整字段、跳过原因和自定义 `ResultUnit` 约定见[公开契约](docs/public-contracts.md#更新与事件)。
+事件是终态结果，状态为 `skipped/no_data/success/failed`；Fetched 是最后一次尝试主扫描返回给保存流程的行数，Saved 是该尝试成功保存的行数（含覆盖），不是净新增。用 `Inserted`、`Updated`、`Retained` 分别查看新增、更正和保留行数。`InsertOnly` 的 `Saved` 只计新增。最新源时间保持原字符串；重试次数由 Attempts 单独提供。所有回调串行且不得同步重入更新方法。完整字段、跳过原因和自定义 `ResultUnit` 约定见[公开契约](docs/public-contracts.md#更新与事件)。
 
 三个 Fetch 方法只获取并校验快照，不写数据库；失败返回零值快照，成功返回的 FetchedAt 表示获取完成时间。应用可直接构造查询对象，也可先显式调用 SQLite 或 MySQL 的 ReplaceCodes、ReplaceGbbq、SaveWorkdays 保存，再发布结果。保存失败时继续保留旧查询对象。
 
@@ -347,7 +379,7 @@ SQLite、MySQL 和实现 `storage.MinuteRangeStore` 的自定义存储按源年�
 没有完成标记的历史年份会重新扫描。关闭分笔补线时，按该年请求起点至年末检查本地分钟。若某日含合成分钟，原生响应必须覆盖该日所有旧时间点才能替换。即使该日早于首条返回记录，也会保留未覆盖的整日，暂不标记该年完成，下个更新窗口继续扫描。请求起点之前的合成记录不影响判定。普通删尾写入仅从允许替换的首条原生记录开始，保留本次未返回的本地分钟。
 
 例如从 12 月 29 日起补查，服务器只返回 31 日，仍会写入 31 日的修订。若 30 日有合成分钟，该年会继续复查。若早期原生分钟已退出服务器历史窗口，后续非空扫描可能重复。可对支持的品种开启 `TradeFallback`，通过日线和分笔复核。
-空结果、拉取失败以及扩展行情偏移超限均不会写成功标记。`LastDayTime/LastMinuteTime` 不再为不存在的文件建库。
+空结果不会新增年度覆盖。拉取失败以及扩展行情偏移超限均不会写任务成功标记。`LastDayTime/LastMinuteTime` 不再为不存在的文件建库。
 完成标记表示成功处理了服务器当前可提供的数据，不保证其保留了所请求区间的全部历史；空年份会在后续执行中重新检查。
 
 部分扩展行情的源时区未知。北京时间 1 月 1 日 20:00 前，上一年仍按进行中的年份增量更新，跳过历史完成判定；新一年的记录仍按返回年份保存。旧覆盖标记没有扫描时间，升级后常规复查仍会沿用已经过去的年份的覆盖标记。若怀疑这些年度缺少年末分钟线，可在服务端仍提供数据时用 `GetKlineRange` 查询对应日期，核对后通过应用合并或重建受影响的范围。
@@ -370,7 +402,7 @@ cfg.MinuteSteps = map[protocol.MarketID][]pull.MinuteStep{
 
 启用 `pull.SplitAuction` 后，09:25 至 09:30 开盘前的有效成交合并为 09:30 竞价。即使连续分笔不全或量价与原生分钟有差异，也会拆分。09:31 扣除竞价后的成交量、成交额最低为 0。没有有效竞价成交时仍保留零量占位。
 
-**切换集合竞价拆分配置**时，若本地已保存独立竞价，新批次只带同日连续交易首分钟，合并可能重复计算成交量和金额。遇到这种冲突会报错并保留旧记录。量额均为零的竞价占位不触发冲突。请沿用原拆分配置重试，或备份后按统一口径重建受影响日期并核对总量、总额。
+**切换集合竞价拆分配置**时，若本地已保存独立竞价，新批次只带同日连续交易首分钟，合并可能重复计算成交量和金额。遇到这种冲突会报错并保留旧记录。若本次只返回未拆分的首分钟，量额均为零的竞价占位不触发冲突。若本次已拆出真实竞价，`InsertOnly` 会保留旧占位并拒绝单独补入扣减后的首分钟。请沿用原拆分配置重试，或备份后按统一口径重建受影响日期并核对总量、总额。
 
 重复回补历史日时，若 09:30 由分笔合成且本次 09:31 与本地原生记录完全一致，可以保留这对记录。整日已核验且分钟齐全时直接复用，缺少核验标记时仍须重新核对日线与分笔。原生首分钟的价格、量或金额变化时仍会报告竞价冲突。
 
@@ -380,9 +412,13 @@ cfg.MinuteSteps = map[protocol.MarketID][]pull.MinuteStep{
 
 这些是近似分钟线，不能保证高低价、成交额与原生分钟线一致，也无法从数据本身证明服务器未漏分笔。数据写入 `KlineMinute.Source="trade"`，原生来源为空字符串。合并时保留已有原生记录，本次返回的原生数据可覆盖合成值，重查成功的分笔可更新旧合成值。普通写入改变已核验的分钟记录时，在删尾重插的同一事务内截短分笔覆盖。
 
-分笔为空、无有效成交、盘中合计量与日线不符、合并原生分钟后盘中合计量变化或请求失败时，返回带代码与日期的错误。启用分笔兜底时，新收到的钟面外分钟不会进入分钟库，异常日不补线也不推进覆盖。旧库已有钟面异常的交易日，在上游返回完整、无重复的 241 根原生分钟且整日量与日线一致后，可在正常同步中原子替换该日。证据不足时保留原记录并报告源时间。续跑从起点所在交易日的零点扫描。其他完整的全原生分钟可直接采用。复核已有交易日失败时，保留该日原记录和仍有效的标记。即使旧记录缺少核验标记，也不会把本轮的新原生行混入失败日。其他可用结果继续按年落库。失败日期所在年份不推进兜底覆盖，市场也不会记为完成。
+分笔为空、无有效成交、盘中合计量与日线不符、合并原生分钟后盘中合计量变化或请求失败时，返回带代码与日期的错误。启用分笔兜底时，新收到的钟面外分钟不会进入分钟库，异常日不补线也不推进覆盖。旧库已有钟面异常的交易日，在上游返回完整、无重复的 241 根原生分钟且整日量与日线一致后，可在正常同步中原子替换该日。证据不足时保留原记录并报告源时间。续跑从起点所在交易日的零点扫描。本次完整接收的 241 根原生分钟通常可直接采用。
 
-`MinuteCoverage` 用 `TradeFallback`、`Through`（右开端点）和 `IntradayVolumeChecked` 表示已核对的兜底范围。旧分笔标记覆盖完整历史请求区间时，关闭补线仍可复用其原生扫描结果，避免重扫删尾。旧标记保留未核验状态，重新开启补线后仍须复核。合成分钟在钟面齐全、标记覆盖 09:30 至 15:00 时可直接复用。缺少这个标记的合成日会重新拉取分笔，即使 241 根分钟的总量恰好等于日线。缺少可核对的日线时保留已有数据，并报出交易日。当日只有部分分钟时照常入库，覆盖最远到当日零点，后续将其作为历史交易日复查。年末缺口跨年后继续补查。可用 `QueryMinuteCoverage` 查询覆盖。内置兜底在远端请求前读取本地快照，通过 `storage.MinuteRangeStore` 核对快照并原子替换该区间；使用自定义存储开启兜底时也须实现该接口。快照冲突时保留已提交的数据，分钟同步按 Retry 配置重读并重新拉取。若当天市场已标记完成，仍在下一更新窗口执行。
+`InsertOnly` 保留旧分钟时，分笔补线不会新增年度完成标记。分段回补时，若后段只从中途补到年末，前段仍可能保留旧价。即使后段使用 `Merge`，也要等 `Merge` 从前段起点或更早日期扫到年末，才会把两段标记为完成。已经标记完成的历史年需要指定日期回补，单独设置 `Recheck` 不会重扫。
+
+`Merge` 收到空响应或部分响应、`InsertOnly` 跳过已有记录，都可能保留旧分钟。此时，即使合并后已凑齐 241 根，尚未核验的历史日也要用合并后的成交量核对日线。当日覆盖最远推进到当日零点，后续按历史日复核。复核已有交易日失败时，保留该日原记录和仍有效的标记。即使旧记录缺少核验标记，也不会把本轮的新原生行混入失败日。其他可用结果继续按年落库。失败日期所在年份不推进兜底覆盖，市场也不会记为完成。
+
+`MinuteCoverage` 用 `TradeFallback`、`Through`（右开端点）和 `IntradayVolumeChecked` 表示已核对的兜底范围。旧分笔标记覆盖完整历史请求区间时，关闭补线仍可复用其原生扫描结果，避免重扫删尾。旧标记保留未核验状态，重新开启补线后仍须复核。增量更新时，钟面齐全且标记覆盖 09:30 至 15:00 的合成分钟可直接复用。显式回补还会复核日线返回的成交量。缺少这个标记的合成日会重新拉取分笔，即使 241 根分钟的总量恰好等于日线。缺少可核对的日线时保留已有数据，并报出交易日。当日只有部分分钟时照常入库，覆盖最远到当日零点，后续将其作为历史交易日复查。年末缺口跨年后继续补查。可用 `QueryMinuteCoverage` 查询覆盖。内置兜底在远端请求前读取本地快照，通过 `storage.MinuteRangeStore` 核对快照并原子替换该区间；使用自定义存储开启兜底时也须实现该接口。快照冲突时保留已提交的数据，分钟同步按 Retry 配置重读并重新拉取。若当天市场已标记完成，仍在下一更新窗口执行。
 
 ### 收盘后更新
 
@@ -428,19 +464,21 @@ cfg.MinuteSteps = map[protocol.MarketID][]pull.MinuteStep{
 
 ## 数据查询
 
+应用可直接查询传给 `Config.Store` 的存储，下例中 `store` 为该存储，`code` 为 `model.Code`。自定义 `Unit` 在同步期间可用 `s.Bars()` 调用同名查询方法，沿用服务的取消和关闭检查。
+
 ```go
 // 日线：源日期闭区间；空字符串表示不限制该端。
-ks, err := s.QueryDay(code, "2026-01-01", "2026-01-31")
+ks, err := store.QueryDay(code, "2026-01-01", "2026-01-31")
 if err != nil { return err }
 
 // 分钟线：源日期时分闭区间，按源年份定位文件。
-ms, err := s.QueryMinute(code, "2026-01-05 09:30", "2026-01-05 15:00")
+ms, err := store.QueryMinute(code, "2026-01-05 09:30", "2026-01-05 15:00")
 if err != nil { return err }
 
 // 最后一条源日期／日期时分；空库返回空字符串。
-lastDay, err := s.LastDayTime(code)
+lastDay, err := store.LastDayTime(code)
 if err != nil { return err }
-lastMinute, err := s.LastMinuteTime(code, 2026)
+lastMinute, err := store.LastMinuteTime(code, 2026)
 if err != nil { return err }
 
 // 直接使用源日期时分，不转换为时间戳。
@@ -455,28 +493,30 @@ if len(ms) > 0 {
 
 ## 周期合并
 
+导入 `github.com/injoyai/tdx-pull/aggregate`。合并只使用传入的 K 线和交易规则，无需连接池或存储。
+
 从 SQLite 查询跨午夜品种后，请用 `MinuteToSessions` 聚合。`QueryMinute` 按时间键升序返回，同一源日期的 00:00 会排在 23:59 前面。查询时应覆盖所需时段，例如用同一源日期的 00:00 至 23:59 取全天分钟，再按交易顺序传入夜盘和日盘时段。
 
 ```go
 // 日线 → 近似 N 日周期（固定 N 根分块，非日历对齐；5≈周、20≈月、60≈季、250≈年）
-weekly := pull.DayToPeriod(ks, 5)
+weekly := aggregate.DayToPeriod(ks, 5)
 
 // 日历对齐：ISO 周（周一开始）、月、季、年
-weeklyCalendar, err := pull.DayToCalendar(ks, pull.CalendarWeek)
+weeklyCalendar, err := aggregate.DayToCalendar(ks, aggregate.CalendarWeek)
 
 // 按源日期时分和交易时段对齐，A 股集合竞价 09:30 独立保留，午休与跨日不混合
 instrument, err := code.Instrument()
 if err != nil {
     return err
 }
-m5Aligned, err := pull.MinuteToSessions(instrument, ms, 5, []pull.TradingSession{
+m5Aligned, err := aggregate.MinuteToSessions(instrument, ms, 5, []aggregate.TradingSession{
     {StartMinute: 9*60+30, EndMinute: 11*60+30},
     {StartMinute: 13*60, EndMinute: 15*60},
 })
 ```
 
 `DayToPeriod(ks, n)` 与 `MinuteToPeriod(ms, n)` 适合输入已按交易顺序排列、只需每 N 根合并一次的场景。它们不排序，也不在交易时段边界重新分组。`n<=1` 时原样返回。
-日线合并只处理原始量价字段。日历和时段合并会对输入副本排序，不填造缺失记录。
+日线合并只处理原始量价字段，周期开盘价取首日开盘价，包括零值。日历和时段合并会对输入副本排序，不填造缺失记录。
 `MinuteToSessions` 使用收盘时刻 `(start,end]` 分桶，时段开始时刻的独立记录单独保留；时段外数据或重叠时段报错。
 
 请按交易顺序传入与分钟线钟面一致的时段。对 `MinuteClockWraps()` 为真的品种，同一源日期内按传入的时段顺序排列，各时段从起点计算经过的分钟数。例如夜盘 21:00 至次日 02:30 应作为一个时段 `{StartMinute: 21*60, EndMinute: 2*60+30}` 放在日盘之前。聚合 240 分钟线时，21:01 至 01:00 合为一根，01:01 至 02:30 合为另一根。其他品种按自然日期和时分排序，跨午夜时段归入开始日。每根结果都保留组内最后一条记录的原始时间。
@@ -555,8 +595,7 @@ func init() { pull.Register(&MyUnit{}) }
 
 自定义市场必须通过 Config.Schedules 或可选 Schedule() pull.Schedule 方法声明调度；缺失时 New 返回错误。Config.Schedules 优先于内置默认值及 Unit 方法。显式 Schedule.Delay=0 表示不延迟；非法时区、时间、负延迟或延迟跨入次日的配置在构造时拒绝。
 
-`Service` 提供调度、去重、查询和存储能力；Unit 负责调用协议、确定增量边界并调用 Save。
-自定义历史分钟补全可使用 `MinuteYearComplete`/`SaveMinuteComplete`，只能在完整扫描成功后写完成标记。
+`Service` 判断更新窗口并去重。自定义 `Unit` 通过 SDK 获取行情，用 `bars := s.Bars()` 查询增量边界并调用 `bars.SaveDay` 或 `bars.SaveMinute`。历史分钟补全可通过 `bars.MinuteYearComplete` 查询进度，完整扫描成功后才可调用 `bars.SaveMinuteComplete`。
 内置适配器可参考[扩展行情](adapter_extended.go)和[标准行情](adapter_standard.go)。
 
 ---

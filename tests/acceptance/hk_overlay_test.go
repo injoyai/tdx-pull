@@ -58,7 +58,7 @@ func TestHKFundMinuteRuleIsolation(t *testing.T) {
 	if err := unit.FetchMinute(s, code); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.QueryMinute(code, "", "")
+	rows, err := s.Bars().QueryMinute(code, "", "")
 	if err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}

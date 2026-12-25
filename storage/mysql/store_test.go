@@ -102,6 +102,10 @@ func TestConditionalWrites(t *testing.T) {
 			t.Fatalf("并发写入 %v / %v", a, b)
 		}
 	}
+	run(storage.ErrDayRangeChanged, func(db *Store) error {
+		other := model.Code{Market: "sz", Code: "sz000002"}
+		return db.ApplyDayRange(other, storage.DayRange{From: "2025-01-03", Through: "2025-01-03", Rows: []*model.KlineDay{{Time: "2025-01-03", Close: 12}}})
+	})
 	day := &model.KlineDay{Time: "2025-01-03", Close: 12}
 	run(storage.ErrDayTailChanged, func(db *Store) error { return db.ReplaceDayTail(c, day.Time, nil, []*model.KlineDay{day}) })
 	zero := 0.0

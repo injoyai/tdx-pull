@@ -1,4 +1,4 @@
-package pull
+package aggregate
 
 import (
 	"math"
@@ -9,6 +9,8 @@ import (
 	"github.com/injoyai/tdx/v2/protocol"
 )
 
+func testAmount(v float64) *float64 { return &v }
+
 func mkDay(value string, open, close float64, vol int64) *model.KlineDay {
 	return &model.KlineDay{
 		Time:   value,
@@ -18,6 +20,25 @@ func mkDay(value string, open, close float64, vol int64) *model.KlineDay {
 		Close:  close,
 		Volume: vol,
 		Amount: testAmount(0),
+	}
+}
+
+func TestDayMergeKeepsZeroOpen(t *testing.T) {
+	days := []*model.KlineDay{
+		{Time: "2025-01-06", Open: 0, High: 1, Low: -1, Close: 0.5, Volume: 100},
+		{Time: "2025-01-07", Open: 2, High: 3, Low: 1, Close: 2, Volume: 200},
+	}
+	week, err := DayToCalendar(days, CalendarWeek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rows := range [][]*model.KlineDay{DayToPeriod(days, 2), week} {
+		if len(rows) != 1 {
+			t.Fatal(len(rows))
+		}
+		if rows[0].Open != 0 || rows[0].Low != -1 || rows[0].Close != 2 || rows[0].Volume != 300 {
+			t.Fatalf("首日零开盘价合并错误 %+v", rows[0])
+		}
 	}
 }
 

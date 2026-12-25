@@ -141,7 +141,7 @@ func run() error {
 			if err != nil {
 				return err
 			}
-			ks, err := s.QueryDay(code, "", "")
+			ks, err := store.QueryDay(code, "", "")
 			if err != nil {
 				return err
 			}
