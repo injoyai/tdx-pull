@@ -20,6 +20,7 @@ import (
 var _ storage.BarStore = (*PullStore)(nil)
 var _ storage.DayRangeStore = (*PullStore)(nil)
 var _ storage.DayTailStore = (*PullStore)(nil)
+var _ storage.MinuteYearStore = (*PullStore)(nil)
 var _ storage.MinuteRangeStore = (*PullStore)(nil)
 var _ storage.DefinitionStore = (*PullStore)(nil)
 
@@ -301,31 +302,63 @@ func (s *PullStore) MinuteExists(code model.Code, year int) bool {
 	return ok
 }
 
-// QueryMinute 查询某代码分钟线，自动按年定位文件并拼接（升序）；不存在的年份跳过，读取失败返回错误。
-// start/end 为空字符串时表示不限制该端。
-func (s *PullStore) QueryMinute(code model.Code, start, end string) ([]*model.KlineMinute, error) {
+// minuteYears 只列出该证券的候选年库。ReadDir 按文件名排序，年份固定四位。
+func (s *PullStore) minuteYears(code model.Code) ([]int, error) {
 	if err := validateCode(code); err != nil {
 		return nil, err
 	}
-	out := []*model.KlineMinute{}
-	if err := model.ValidateTimeRange(start, end, protocol.TimeLayout); err != nil {
-		return nil, err
-	}
-	startYear, endYear := minMaxYear(start, end)
 	files, err := listFiles(filepath.Dir(minuteFile(code, s.dir, 2000)), ".db")
 	if err != nil {
 		return nil, err
 	}
+	var years []int
 	for _, file := range files {
 		var y int
 		name := filepath.Base(file)
 		if len(name) < 7 {
 			continue
 		}
-		if _, err := fmt.Sscanf(name[len(name)-7:], "%d.db", &y); err != nil || y < startYear || y > endYear || file != minuteFile(code, s.dir, y) {
+		if _, err := fmt.Sscanf(name[len(name)-7:], "%d.db", &y); err == nil && file == minuteFile(code, s.dir, y) {
+			years = append(years, y)
+		}
+	}
+	return years, nil
+}
+
+func (s *PullStore) FirstMinuteYear(code model.Code) (int, error) {
+	years, err := s.minuteYears(code)
+	if err != nil {
+		return 0, err
+	}
+	for _, year := range years {
+		last, err := s.LastMinuteTime(code, year)
+		if err != nil {
+			return 0, err
+		}
+		if last != "" {
+			return year, nil
+		}
+	}
+	return 0, nil
+}
+
+// QueryMinute 查询某代码分钟线，自动按年定位文件并拼接（升序）；不存在的年份跳过，读取失败返回错误。
+// start/end 为空字符串时表示不限制该端。
+func (s *PullStore) QueryMinute(code model.Code, start, end string) ([]*model.KlineMinute, error) {
+	if err := model.ValidateTimeRange(start, end, protocol.TimeLayout); err != nil {
+		return nil, err
+	}
+	years, err := s.minuteYears(code)
+	if err != nil {
+		return nil, err
+	}
+	out := []*model.KlineMinute{}
+	startYear, endYear := minMaxYear(start, end)
+	for _, year := range years {
+		if year < startYear || year > endYear {
 			continue
 		}
-		db, release, err := s.engine(file, new(model.KlineMinute))
+		db, release, err := s.openMinute(code, year)
 		if err != nil {
 			return nil, err
 		}

@@ -50,10 +50,10 @@ func (s *Store) hasCoverage(c model.Code, year int) (bool, error) {
 func coverage(db reader, table string, c model.Code, year int) (*model.MinuteCoverage, bool, error) {
 	var v model.MinuteCoverage
 	var hasRows bool
-	err := db.QueryRow("SELECT start_at,through_at,fallback_used,volume_checked,"+
+	err := db.QueryRow("SELECT start_at,through_at,fallback_used,"+
 		"EXISTS(SELECT 1 FROM "+quote(table)+" AS k WHERE k.market=m.market AND k.code=m.code) "+
 		"FROM `coverage` AS m"+yearFilter, c.Market, c.Code, year).
-		Scan(&v.From, &v.Through, &v.TradeFallback, &v.IntradayVolumeChecked, &hasRows)
+		Scan(&v.From, &v.Through, &v.TradeFallback, &hasRows)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -119,8 +119,8 @@ func (s *Store) saveMinutes(c model.Code, year int, b storage.MinuteRange, check
 		if next == nil {
 			return nil
 		}
-		_, err = tx.Exec(`INSERT INTO coverage(market,code,source_year,start_at,through_at,fallback_used,volume_checked)
-			VALUES(?,?,?,?,?,?,?)`, c.Market, c.Code, year, next.From, next.Through, next.TradeFallback, next.IntradayVolumeChecked)
+		_, err = tx.Exec(`INSERT INTO coverage(market,code,source_year,start_at,through_at,fallback_used)
+			VALUES(?,?,?,?,?,?)`, c.Market, c.Code, year, next.From, next.Through, next.TradeFallback)
 		return err
 	})
 }

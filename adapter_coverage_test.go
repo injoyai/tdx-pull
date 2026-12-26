@@ -50,7 +50,7 @@ func coverageTestService(t *testing.T, start string) (*Service, model.Code) {
 
 func coverageTestMinutes(t *testing.T, day time.Time) []*model.KlineMinute {
 	t.Helper()
-	rows, err := tradesToMinutes(day, fallbackTrades(), 1000, protocol.StockRules())
+	rows, err := tradesToMinutes(day, fallbackTrades())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestMinuteLegacyCoverageNativeScan(t *testing.T) {
 	}
 	mark, err := s.Bars().QueryMinuteCoverage(code, 2025)
 	if err != nil || mark == nil || *mark != *old {
-		t.Fatalf("原生扫描不应改变旧分笔核验状态，得到 %+v，err=%v", mark, err)
+		t.Fatalf("原生扫描不应改变已有补线覆盖范围，得到 %+v，err=%v", mark, err)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestMinuteCoverageRetriesIncompleteYearEnd(t *testing.T) {
 	check := func(wantThrough string, wantRows int, wantVolume int64, wantComplete bool) {
 		t.Helper()
 		mark, err := s.Bars().QueryMinuteCoverage(code, year)
-		if err != nil || mark == nil || !mark.IntradayVolumeChecked || mark.Through != wantThrough {
+		if err != nil || mark == nil || !mark.TradeFallback || mark.Through != wantThrough {
 			t.Fatalf("覆盖=%+v, err=%v, 期望截止=%s", mark, err, wantThrough)
 		}
 		rows, err := s.Bars().QueryMinute(code, date+" 00:00", date+" 15:00")
@@ -291,7 +291,7 @@ func TestMinuteCoverageRejectsOffGridMinutes(t *testing.T) {
 			good := []*model.KlineMinute{{Time: date + " 09:31", Volume: 500, Close: 10, Amount: testAmount(5000)}}
 			if fullDay {
 				var err error
-				good, err = tradesToMinutes(day, trades, 1000, protocol.StockRules())
+				good, err = tradesToMinutes(day, trades)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -432,8 +432,6 @@ func TestMinuteCoverageRecoversStoredOffGridMinutes(t *testing.T) {
 	}
 	expectFailure(native)
 	daily = []tdx.Kline{{Time: date, Volume: 1100}}
-	expectFailure(native)
-	daily[0].Volume = 1000
 	expectFailure(native[1:])
 	expectFailure(append(append([]*model.KlineMinute(nil), native...), native[0]))
 	expectFailure(append(append([]*model.KlineMinute(nil), native...), noon))
@@ -448,16 +446,16 @@ func TestMinuteCoverageRecoversStoredOffGridMinutes(t *testing.T) {
 
 func TestMinuteFallbackWritesOnlyItsSnapshot(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		clock       string
-		publish     bool
-		wantRetry   bool
-		dailyVolume int64
+		name       string
+		clock      string
+		publish    bool
+		wantRetry  bool
+		missingDay bool
 	}{
-		{"stored-after-cutoff", "15:00", false, false, 1000},
-		{"published-at-cutoff", "09:31", true, false, 1000},
-		{"published-before-cutoff", "09:30", true, true, 1000},
-		{"retained-after-failed-repair", "15:00", false, false, 1200},
+		{"stored-after-cutoff", "15:00", false, false, false},
+		{"published-at-cutoff", "09:31", true, false, false},
+		{"published-before-cutoff", "09:30", true, true, false},
+		{"retained-after-failed-repair", "15:00", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, code := coverageTestService(t, "20260105")
@@ -488,7 +486,10 @@ func TestMinuteFallbackWritesOnlyItsSnapshot(t *testing.T) {
 							return nil, err
 						}
 					}
-					return []tdx.Kline{{Time: date, Volume: tc.dailyVolume}}, nil
+					if tc.missingDay {
+						return nil, nil
+					}
+					return []tdx.Kline{{Time: date, Volume: 1000}}, nil
 				},
 			}
 			fetch := func(string) ([]*model.KlineMinute, error) { return native, nil }
@@ -509,8 +510,8 @@ func TestMinuteFallbackWritesOnlyItsSnapshot(t *testing.T) {
 				t.Logf("修复日分钟=%d, 后续 %s 分钟股数=%d, 已核验=%t", len(recovered), later.Time, preserved[0].Volume, wantCovered)
 			}
 			err := pullMinutes(s, code, now, fetch, f)
-			if tc.dailyVolume != 1000 {
-				if err == nil || !strings.Contains(err.Error(), "日线量无法核对") {
+			if tc.missingDay {
+				if err == nil || !strings.Contains(err.Error(), abnormal.Time) {
 					t.Fatalf("未报告复核失败: %v", err)
 				}
 				check(242, false)
@@ -746,17 +747,17 @@ func TestMinuteRecheckKeepsFailedDayAndCommitsOtherDays(t *testing.T) {
 		trades: testDayTrades(func(d time.Time) (protocol.Trades, error) { return fallbackTrades(), nil }),
 	}
 	fetch := func(string) ([]*model.KlineMinute, error) { return []*model.KlineMinute{bad}, nil }
-	for _, fail := range []bool{false, true} {
-		if fail {
-			f.trades = testDayTrades(func(d time.Time) (protocol.Trades, error) {
-				if d.Equal(day) {
+	for _, failNetwork := range []bool{false, true} {
+		f.trades = testDayTrades(func(d time.Time) (protocol.Trades, error) {
+			if d.Equal(day) {
+				if failNetwork {
 					return nil, network
 				}
-				return fallbackTrades(), nil
-			})
-		}
-		err := pullMinutes(s, code, now, fetch, f)
-		if fail && !errors.Is(err, network) || !fail && (err == nil || !strings.Contains(err.Error(), "原生 900 股，分笔 400 股")) {
+				return protocol.Trades{{Time: "10:60", Price: 10, Volume: 3}}, nil
+			}
+			return fallbackTrades(), nil
+		})
+		if err := pullMinutes(s, code, now, fetch, f); err == nil || failNetwork && !errors.Is(err, network) {
 			t.Fatal(err)
 		}
 		rows, err := s.Bars().QueryMinute(code, "", "")
@@ -767,7 +768,6 @@ func TestMinuteRecheckKeepsFailedDayAndCommitsOtherDays(t *testing.T) {
 			t.Fatal(mark, err)
 		}
 	}
-	bad.Volume = 400
 	f.trades = testDayTrades(func(d time.Time) (protocol.Trades, error) { return fallbackTrades(), nil })
 	if err := pullMinutes(s, code, now, fetch, f); err != nil {
 		t.Fatal(err)

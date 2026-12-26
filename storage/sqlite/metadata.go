@@ -2,8 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +41,13 @@ type gbbqRecord protocol.Gbbq
 
 func (*gbbqRecord) TableName() string { return "gbbq" }
 
+type financeRecord struct {
+	Code    string `xorm:"pk"`
+	Payload []byte
+}
+
+func (*financeRecord) TableName() string { return "finance" }
+
 type metadataState struct {
 	Key       string `xorm:"pk"`
 	FetchedAt int64
@@ -56,7 +65,7 @@ func NewMetadata(db *xorm.Engine) (*Metadata, error) {
 	if db == nil {
 		return nil, errors.New("sqlite: missing metadata engine")
 	}
-	for _, row := range []any{new(codeRecord), new(gbbqRecord), new(metadataState), new(calendarDate)} {
+	for _, row := range []any{new(codeRecord), new(gbbqRecord), new(financeRecord), new(reportRecord), new(financeDayRecord), new(metadataState), new(calendarDate)} {
 		if err := ensureTable(db, row); err != nil {
 			return nil, err
 		}
@@ -283,23 +292,90 @@ func (s *Metadata) ReplaceGbbq(ctx context.Context, snapshot model.GbbqSnapshot)
 				return err
 			}
 		}
-		for start := 0; start < len(codes); start += 100 {
-			var keys []string
-			var states []*metadataState
-			for _, code := range codes[start:min(start+100, len(codes))] {
-				key := "gbbq:" + code
-				keys = append(keys, key)
-				states = append(states, &metadataState{Key: key, FetchedAt: snapshot.FetchedAt.UnixNano()})
+		return refreshCodes(tx, s.column("Key"), "gbbq:", codes, snapshot.FetchedAt)
+	})
+}
+
+func refreshCodes(tx *xorm.Session, column, prefix string, codes []string, at time.Time) error {
+	for start := 0; start < len(codes); start += 100 {
+		var keys []string
+		var states []*metadataState
+		for _, code := range codes[start:min(start+100, len(codes))] {
+			key := prefix + code
+			keys = append(keys, key)
+			states = append(states, &metadataState{Key: key, FetchedAt: at.UnixNano()})
+		}
+		if _, err := tx.In(column, keys).Delete(new(metadataState)); err != nil {
+			return err
+		}
+		if _, err := tx.Insert(states); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Metadata) ReplaceFinance(ctx context.Context, snap model.FinanceSnapshot) error {
+	if err := snap.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return transactionContext(ctx, s.db, func(tx *xorm.Session) error {
+		for codes := range slices.Chunk(snap.Codes, 100) {
+			batch := make([]financeRecord, 0, len(codes))
+			for _, code := range codes {
+				data, err := json.Marshal(snap.Rows[code])
+				if err != nil {
+					return err
+				}
+				batch = append(batch, financeRecord{Code: code, Payload: data})
 			}
-			if _, err := tx.In(s.column("Key"), keys).Delete(new(metadataState)); err != nil {
+			if _, err := tx.In(s.column("Code"), codes).Delete(new(financeRecord)); err != nil {
 				return err
 			}
-			if _, err := tx.Insert(states); err != nil {
+			if _, err := tx.Insert(batch); err != nil {
 				return err
 			}
 		}
-		return nil
+		return refreshCodes(tx, s.column("Key"), "finance:", snap.Codes, snap.FetchedAt)
 	})
+}
+
+func (s *Metadata) LoadFinance(ctx context.Context, codes []string) (model.FinanceSnapshot, error) {
+	out := model.FinanceSnapshot{Codes: slices.Clone(codes), Rows: make(map[string]model.FinanceInfo, len(codes))}
+	if err := out.ValidateScope(); err != nil {
+		return model.FinanceSnapshot{}, err
+	}
+	err := transactionContext(ctx, s.db, func(tx *xorm.Session) error {
+		var keys []string
+		for batch := range slices.Chunk(codes, 500) {
+			var rows []financeRecord
+			if err := tx.In(s.column("Code"), batch).Find(&rows); err != nil {
+				return err
+			}
+			for _, row := range rows {
+				var info model.FinanceInfo
+				if err := json.Unmarshal(row.Payload, &info); err != nil {
+					return err
+				}
+				out.Rows[row.Code] = info
+			}
+			for _, code := range batch {
+				keys = append(keys, "finance:"+code)
+			}
+		}
+		var err error
+		out.FetchedAt, err = oldestRefresh(tx, keys, s.column("Key"))
+		return err
+	})
+	if err != nil {
+		return model.FinanceSnapshot{}, err
+	}
+	if err := out.ValidateScope(); err != nil {
+		return model.FinanceSnapshot{}, err
+	}
+	return out, nil
 }
 
 func (s *Metadata) LoadWorkdays(ctx context.Context, market protocol.MarketID) (model.WorkdaySnapshot, error) {

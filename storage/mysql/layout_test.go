@@ -63,7 +63,7 @@ func tableNames(t *testing.T, s *Store) []string {
 
 func TestStandardTables(t *testing.T) {
 	s, _ := testStore(t)
-	want := []string{"calendar", "codes", "coverage", "gbbq", "locks", "progress", "refresh", "scan", "workday"}
+	want := []string{"calendar", "codes", "coverage", "finance", "finance_day", "finance_report", "gbbq", "locks", "progress", "refresh", "scan", "workday"}
 	check := func() {
 		t.Helper()
 		slices.Sort(want)

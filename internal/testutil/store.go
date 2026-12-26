@@ -48,7 +48,7 @@ func NewStore(name string) *Store {
 		MinuteTime: func(k *model.KlineMinute) string { return k.Time },
 		Merge: func(old, c *model.MinuteCoverage) *model.MinuteCoverage {
 			copy := *c
-			if old != nil && old.TradeFallback == c.TradeFallback && old.IntradayVolumeChecked == c.IntradayVolumeChecked &&
+			if old != nil && old.TradeFallback == c.TradeFallback &&
 				(!c.TradeFallback || (old.Through >= c.From && c.Through >= old.From)) {
 				copy.From = min(old.From, c.From)
 				copy.Through = max(old.Through, c.Through)

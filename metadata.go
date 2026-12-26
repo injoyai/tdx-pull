@@ -16,20 +16,11 @@ import (
 // metadataCall checks cancellation between bounded client operations. The caller owns
 // client timeouts; cancellation never closes a client borrowed from a shared pool.
 func (s *Service) metadataCall(ctx context.Context, call func(tdx.StClient) error) error {
-	if ctx == nil {
-		return errors.New("pull: nil context")
-	}
-	if s.closed.Load() {
-		return net.ErrClosed
-	}
-	if isNil(s.cfg.Pool) {
-		return errors.New("pull: 元数据获取需要 Pool")
-	}
-	for attempt := 0; attempt < max(1, s.retry); attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
+	return s.retryMetadata(ctx, func() error {
+		if isNil(s.cfg.Pool) {
+			return errors.New("pull: 元数据获取需要 Pool")
 		}
-		fn := func(c tdx.StClient) error {
+		return doRequest(ctx, s.cfg.Pool, func(c tdx.StClient) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -37,15 +28,29 @@ func (s *Service) metadataCall(ctx context.Context, call func(tdx.StClient) erro
 				return errors.New("pull: pool returned a nil client")
 			}
 			return call(c)
+		})
+	})
+}
+
+func (s *Service) retryMetadata(ctx context.Context, call func() error) error {
+	if ctx == nil {
+		return errors.New("pull: nil context")
+	}
+	for attempt := 0; attempt < max(1, s.retry); attempt++ {
+		if s.closed.Load() {
+			return net.ErrClosed
 		}
-		err := s.cfg.Pool.DoContext(ctx, fn)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := call()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err == nil {
 			return nil
 		}
-		if !retryable(err) || attempt+1 == max(1, s.retry) {
+		if s.closed.Load() || !retryable(err) || attempt+1 == max(1, s.retry) {
 			return err
 		}
 		if err := s.retryWait(ctx, attempt); err != nil {
@@ -97,22 +102,32 @@ func (s *Service) FetchCodes(ctx context.Context, exchanges ...protocol.Exchange
 	return out, nil
 }
 
-// FetchGbbq fetches complete histories for the requested securities without persistence.
-// Errors return a zero snapshot, never partial event histories.
-func (s *Service) FetchGbbq(ctx context.Context, inputs []string) (model.GbbqSnapshot, error) {
-	out := model.GbbqSnapshot{FetchedAt: time.Now().UTC()}
+func standardCodes(inputs []string) ([]string, error) {
+	var codes []string
 	seen := map[string]bool{}
 	for _, input := range inputs {
 		key, err := model.StandardCode(input)
 		if err != nil {
-			return model.GbbqSnapshot{}, err
+			return nil, err
 		}
 		if !seen[key] {
-			out.Codes = append(out.Codes, key)
+			codes = append(codes, key)
 			seen[key] = true
 		}
 	}
-	sort.Strings(out.Codes)
+	sort.Strings(codes)
+	return codes, nil
+}
+
+// FetchGbbq fetches complete histories for the requested securities without persistence.
+// Errors return a zero snapshot, never partial event histories.
+func (s *Service) FetchGbbq(ctx context.Context, inputs []string) (model.GbbqSnapshot, error) {
+	out := model.GbbqSnapshot{FetchedAt: time.Now().UTC()}
+	codes, err := standardCodes(inputs)
+	if err != nil {
+		return model.GbbqSnapshot{}, err
+	}
+	out.Codes = codes
 	if err := out.Validate(); err != nil {
 		return model.GbbqSnapshot{}, err
 	}
@@ -145,6 +160,42 @@ func (s *Service) FetchGbbq(ctx context.Context, inputs []string) (model.GbbqSna
 		return model.GbbqSnapshot{}, err
 	}
 	out.FetchedAt = time.Now().UTC()
+	return out, nil
+}
+
+// FetchFinance 获取每只证券的最新基本面。任一请求失败时返回零快照。
+func (s *Service) FetchFinance(ctx context.Context, inputs []string) (model.FinanceSnapshot, error) {
+	codes, err := standardCodes(inputs)
+	if err != nil {
+		return model.FinanceSnapshot{}, err
+	}
+	out := model.FinanceSnapshot{Codes: codes, Rows: make(map[string]model.FinanceInfo, len(codes))}
+	if err := out.ValidateScope(); err != nil {
+		return model.FinanceSnapshot{}, err
+	}
+	for _, code := range codes {
+		err := s.metadataCall(ctx, func(c tdx.StClient) error {
+			info, err := c.GetFinanceInfo(code)
+			if err != nil {
+				return err
+			}
+			if info == nil {
+				return errors.New("空基本面响应")
+			}
+			out.Rows[code] = *info
+			return nil
+		})
+		if err != nil {
+			return model.FinanceSnapshot{}, fmt.Errorf("pull: 获取 %s 基本面: %w", code, err)
+		}
+	}
+	out.FetchedAt = time.Now().UTC()
+	if err := out.Validate(); err != nil {
+		return model.FinanceSnapshot{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return model.FinanceSnapshot{}, err
+	}
 	return out, nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,6 +246,31 @@ func (u *universeUnit) Codes(s *Service) ([]model.Code, error) { return s.Discov
 func (*universeUnit) FetchDay(*Service, model.Code) error      { return nil }
 func (*universeUnit) FetchMinute(*Service, model.Code) error   { return nil }
 
+func TestFinanceDiscoveryWithCustomUnit(t *testing.T) {
+	registerMockOnce.Do(func() { Register(&mockUnit{name: "test"}) })
+	db, err := sqlite.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	stock, err := ParseCode("sz.000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(&Config{Store: db, StartAt: "20250410", EndAt: "20250411",
+		ListCodes: func(context.Context) ([]model.Code, error) { return []model.Code{stock}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if codes, err := s.financeCodes(); err != nil || !reflect.DeepEqual(codes, []model.Code{stock}) {
+		t.Fatal(codes, err)
+	}
+	if err := s.Update(true); err == nil || !strings.Contains(err.Error(), "不支持 EndAt") {
+		t.Fatalf("自定义行情仍须拒绝区间回补: %v", err)
+	}
+}
+
 func TestUniverseFixedWithinOneRun(t *testing.T) {
 	registerMockOnce.Do(func() { Register(&mockUnit{name: "test"}) })
 	calls := 0
@@ -336,5 +362,86 @@ func TestMetadataFetchingFromDiscovery(t *testing.T) {
 	}
 	if calls != 1 || client.calls != 3 {
 		t.Fatal("discovery did not share one fetched universe", calls, client.calls)
+	}
+}
+
+type financeClient struct {
+	tdx.StClient
+	get func(string) (*protocol.FinanceInfo, error)
+}
+
+func (c financeClient) GetFinanceInfo(code string) (*protocol.FinanceInfo, error) {
+	return c.get(code)
+}
+
+func TestFetchFinance(t *testing.T) {
+	sh := model.FinanceInfo{Market: protocol.ExchangeSH.Uint8(), Code: "600000", UpdatedDate: 20260101, ZongGuBen: 12500, MeiGuShouYi: -1.25}
+	sz := model.FinanceInfo{Market: protocol.ExchangeSZ.Uint8(), Code: "000001"}
+	codes := []string{"sh.600000", "sz.000001"}
+	var calls []string
+	var second func() (*protocol.FinanceInfo, error)
+	client := financeClient{get: func(code string) (*protocol.FinanceInfo, error) {
+		calls = append(calls, code)
+		if code == codes[0] {
+			return &sh, nil
+		}
+		return second()
+	}}
+	s, err := New(&Config{Pool: fixedPool[tdx.StClient]{client}, Retry: 2, RetryDelay: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	zero := func(ctx context.Context, inputs []string) error {
+		t.Helper()
+		got, err := s.FetchFinance(ctx, inputs)
+		if err == nil || !reflect.DeepEqual(got, model.FinanceSnapshot{}) {
+			t.Fatal("失败返回部分数据", got, err)
+		}
+		return err
+	}
+	zero(ctx, nil)
+	zero(ctx, []string{codes[0], "sz.127045"})
+	zero(ctx, []string{"hk.00700"})
+	if len(calls) != 0 {
+		t.Fatal("无效范围发起请求", calls)
+	}
+	second = func() (*protocol.FinanceInfo, error) {
+		if len(calls) == 2 {
+			return nil, net.ErrClosed
+		}
+		return &sz, nil
+	}
+	snap, err := s.FetchFinance(ctx, []string{"sz000001", "sh/stock.600000", "sh.600000"})
+	if err != nil || snap.Validate() != nil || !reflect.DeepEqual(snap.Codes, codes) ||
+		!reflect.DeepEqual(calls, []string{codes[0], codes[1], codes[1]}) || snap.Rows[codes[0]] != sh || snap.Rows[codes[1]] != sz {
+		t.Fatal(calls, snap, err)
+	}
+	sh.ZongGuBen++
+	if snap.Rows[codes[0]] == sh {
+		t.Fatal("快照引用了客户端缓冲区")
+	}
+	store, err := sqlite.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.ReplaceFinance(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.LoadFinance(ctx, codes); err != nil || !reflect.DeepEqual(got, snap) {
+		t.Fatal(got, err)
+	}
+	second = func() (*protocol.FinanceInfo, error) { return nil, errors.New("请求失败") }
+	zero(ctx, codes)
+	second = func() (*protocol.FinanceInfo, error) { return nil, nil }
+	zero(ctx, codes)
+	second = func() (*protocol.FinanceInfo, error) { return &sh, nil }
+	zero(ctx, codes)
+	cancelled, cancel := context.WithCancel(ctx)
+	second = func() (*protocol.FinanceInfo, error) { cancel(); return &sz, nil }
+	if err := zero(cancelled, codes); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

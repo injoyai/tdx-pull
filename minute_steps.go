@@ -23,13 +23,13 @@ type minuteBuiltin string
 const (
 	// SplitAuction 从原生首分钟拆出开盘竞价。
 	SplitAuction minuteBuiltin = "SplitAuction"
-	// TradeFallback 使用历史分笔补齐缺失分钟并核验盘中成交量。
+	// TradeFallback 按日线日期使用历史分笔补齐缺失分钟。
 	TradeFallback minuteBuiltin = "TradeFallback"
 )
 
 func (b minuteBuiltin) minuteName() string { return string(b) }
 
-// MinuteFunc 修改当日分钟副本。补线核验完成后只能修改四价和成交额。
+// MinuteFunc 修改当日分钟副本。补线完成后只能修改四价和成交额。
 type MinuteFunc func(*MinuteContext) error
 
 func (MinuteFunc) minuteName() string { return "func" }
@@ -135,6 +135,7 @@ func (s *Service) minuteIdentity(id protocol.MarketID) string {
 type minutePlan struct {
 	steps    []MinuteStep
 	revision int
+	include  func(string) bool
 }
 
 func (s *Service) minutePlan(i protocol.Instrument, rules protocol.InstrumentRules) minutePlan {
@@ -273,7 +274,7 @@ func (w *minuteWork) apply(fn MinuteFunc, checked bool) error {
 	for j, bar := range ctx.Bars {
 		old := w.rows[j]
 		if old.Source != bar.Source || checked && old.Volume != bar.Volume {
-			return fmt.Errorf("不能修改分钟 %s 的来源或已核验的成交量", old.Time)
+			return fmt.Errorf("不能修改分钟 %s 的来源或补线后的成交量", old.Time)
 		}
 		if old.Time != bar.Time && (checked || !strings.HasPrefix(bar.Time, w.date+" ") ||
 			model.ValidateSourceTime(bar.Time, protocol.TimeLayout) != nil ||
@@ -330,6 +331,13 @@ func minuteRows[T tdx.CommonClient](s *Service, pool tdx.ClientPool[T], i protoc
 			if first != nil {
 				fallback.first[date] = *first
 			}
+			continue
+		}
+		// 普通分钟按时间升序，跨午夜品种按完整源日期续跑。
+		for start < len(out) && plan.include != nil && !plan.include(out[start].Time) {
+			start++
+		}
+		if start == len(out) {
 			continue
 		}
 		work := minuteWork{instrument: i, rules: rules, date: date, rows: out[start:], first: first, load: func() (*tdx.TradeResp, error) {

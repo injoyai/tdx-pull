@@ -45,9 +45,6 @@ func pullDaysResult(s *Service, code model.Code, fetch func(string) ([]tdx.Kline
 			from = max(from, previous.Time)
 		}
 	} else {
-		if s.cfg.WriteMode == InsertOnly {
-			return result, fmt.Errorf("pull: 日线增量 InsertOnly 需要存储实现 storage.DayTailStore")
-		}
 		var last string
 		last, err = s.store.LastDayTime(code)
 		if err == nil && last >= from {
@@ -83,7 +80,7 @@ func pullDaysResult(s *Service, code model.Code, fetch func(string) ([]tdx.Kline
 		}
 		result.Fetched++
 		result.LatestTime = max(result.LatestTime, k.Time)
-		if k.Time < from || (s.cfg.WriteMode == InsertOnly && existing[k.Time] != nil) {
+		if k.Time < from {
 			continue
 		}
 		if len(out) == 0 || k.Time < writeFrom {

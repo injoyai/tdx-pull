@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/injoyai/tdx-pull/model"
+	"github.com/injoyai/tdx-pull/storage/internal/financetest"
 	"github.com/injoyai/tdx/v2/protocol"
 	"xorm.io/xorm/names"
 )
@@ -196,4 +197,30 @@ func TestCalendarCoverageCorrectionsAndRollback(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("calendar/state failed to roll back", after, err)
 	}
+}
+
+func TestFinanceHistory(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	financetest.History(t, s, func() {
+		if _, err := s.metadataDB.Exec("CREATE TRIGGER reject_history BEFORE INSERT ON metadataState BEGIN SELECT RAISE(ABORT,'reject'); END"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestFinanceSnapshots(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	financetest.Run(t, s, func() {
+		if _, err := s.metadataDB.Exec("CREATE TRIGGER reject_finance BEFORE INSERT ON metadataState BEGIN SELECT RAISE(ABORT,'reject'); END"); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

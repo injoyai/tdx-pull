@@ -67,7 +67,7 @@ func (u *exUnit) bars(s *Service, code model.Code, category uint8, from string, 
 	rules, _ := i.Rules()
 	wrap := protocol.IsIntraday(category) && rules.MinuteClockWraps()
 	var out []tdx.Kline
-	err = p.DoContext(s.Context(), func(c tdx.ExClient) error {
+	err = doRequest(s.Context(), p, func(c tdx.ExClient) error {
 		var parseErr error
 		stop := func(k tdx.Kline) bool {
 			layout := protocol.TimeLayout
@@ -159,7 +159,7 @@ func (u *exUnit) FetchMinuteResult(s *Service, code model.Code) (FetchResult, er
 	}
 	info, _ := i.Rules()
 	plan := s.minutePlan(i, info)
-	return pullMinuteBatch(s, code, time.Now(), plan, func(from string, known map[string]struct{}) ([]*model.KlineMinute, error) {
+	return pullMinuteBatch(s, code, time.Now(), plan, func(from string, known map[string]struct{}, plan minutePlan) ([]*model.KlineMinute, error) {
 		if !s.end.IsZero() {
 			pool, err := u.pool(s)
 			if err != nil {

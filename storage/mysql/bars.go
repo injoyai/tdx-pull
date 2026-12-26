@@ -168,6 +168,28 @@ func (s *Store) LastMinuteTime(c model.Code, year int) (string, error) {
 	return stamp.String, err
 }
 
+func (s *Store) FirstMinuteYear(c model.Code) (int, error) {
+	prefix, err := series(c)
+	if err != nil {
+		return 0, err
+	}
+	years, err := minuteYears(s.db, prefix, "", "")
+	if err != nil {
+		return 0, err
+	}
+	// 同类证券共用年表，必须按证券核对是否实际有行。
+	for _, year := range years {
+		last, err := s.LastMinuteTime(c, year)
+		if err != nil {
+			return 0, err
+		}
+		if last != "" {
+			return year, nil
+		}
+	}
+	return 0, nil
+}
+
 func (s *Store) QueryMinute(c model.Code, start, end string) ([]*model.KlineMinute, error) {
 	prefix, err := series(c)
 	if err != nil {
@@ -189,11 +211,12 @@ func (s *Store) QueryMinute(c model.Code, start, end string) ([]*model.KlineMinu
 	}
 	var out []*model.KlineMinute
 	err = s.transaction(context.Background(), true, func(tx *sql.Tx) error {
-		tables, err := minuteTables(tx, prefix, start, end)
+		years, err := minuteYears(tx, prefix, start, end)
 		if err != nil {
 			return err
 		}
-		for _, table := range tables {
+		for _, year := range years {
+			table := minuteTable(prefix, year)
 			if ok, err := s.readable(tx, table, minuteColumns); err != nil {
 				return err
 			} else if !ok {

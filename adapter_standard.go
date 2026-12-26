@@ -56,7 +56,7 @@ func dayUntil(s *Service, pool tdx.ClientPool[tdx.StClient], i protocol.Instrume
 		return nil, err
 	}
 	var days []tdx.Kline
-	err = pool.DoContext(s.Context(), func(c tdx.StClient) error {
+	err = doRequest(s.Context(), pool, func(c tdx.StClient) error {
 		resp, err := c.GetKlineUntil(category, i.QueryCode(), func(k tdx.Kline) bool { return k.Time <= from })
 		if err != nil {
 			return err
@@ -134,12 +134,12 @@ func (u *stdUnit) FetchMinuteResult(s *Service, code model.Code) (FetchResult, e
 			},
 		}
 	}
-	return pullMinuteBatch(s, code, time.Now(), plan, func(from string, _ map[string]struct{}) ([]*model.KlineMinute, error) {
+	return pullMinuteBatch(s, code, time.Now(), plan, func(from string, _ map[string]struct{}, plan minutePlan) ([]*model.KlineMinute, error) {
 		if !s.end.IsZero() {
 			return fetchMinuteRange(s, pool, i, info, plan, fallback)
 		}
 		var ks []tdx.Kline
-		err := pool.DoContext(s.Context(), func(c tdx.StClient) error {
+		err := doRequest(s.Context(), pool, func(c tdx.StClient) error {
 			var err error
 			if fallback != nil {
 				// 延后到逐日补线时再拆竞价，避免同一天的分笔请求两次。

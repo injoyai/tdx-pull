@@ -79,12 +79,8 @@ func TestServiceStartDateValidation(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			want := time.Now().In(protocol.Location()).AddDate(-2, 0, 0).Format("20060102")
-			if value != "" {
-				want = value
-			}
-			if s.Start().Format("20060102") != want {
-				t.Fatal("incorrect normalized start", s.Start(), want)
+			if value == "" && !s.Start().IsZero() || value != "" && s.Start().Format("20060102") != value {
+				t.Fatal("incorrect normalized start", s.Start(), value)
 			}
 		})
 	}

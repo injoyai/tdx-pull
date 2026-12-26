@@ -11,7 +11,7 @@ import (
 
 func loadMinuteTrades[T tdx.CommonClient](s *Service, pool tdx.ClientPool[T], i protocol.Instrument, rules protocol.InstrumentRules, date string) (*tdx.TradeResp, error) {
 	var resp *tdx.TradeResp
-	err := pool.DoContext(s.Context(), func(c T) error {
+	err := doRequest(s.Context(), pool, func(c T) error {
 		var err error
 		loc := rules.MinuteLocation(protocol.Location())
 		expected := date
@@ -43,7 +43,7 @@ func fetchMinuteRange[T tdx.CommonClient](s *Service, pool tdx.ClientPool[T], i 
 	from := s.start.Format(protocol.TimeLayout)
 	before := s.end.AddDate(0, 0, 1).Format(protocol.TimeLayout)
 	var bars []tdx.Kline
-	err := pool.DoContext(s.Context(), func(c T) error {
+	err := doRequest(s.Context(), pool, func(c T) error {
 		var resp *tdx.KlineResp
 		var err error
 		if rules.Kline(protocol.TypeKlineMinute, protocol.KlineRange).Supported {

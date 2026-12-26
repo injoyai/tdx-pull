@@ -12,6 +12,8 @@
 | 历史检查 | `MinuteCoverage`、`MinuteEmptyScan` | 区分已扫描范围与暂时无数据的检查时间 |
 | 代码快照 | `CodeSnapshot` | 以 `Exchanges` 界定替换范围，记录为 `CodeModel` |
 | 股本事件 | `GbbqSnapshot` | 以 `Codes` 界定证券范围，`Gbbq` 复用 SDK 的 `protocol.Gbbq` |
+| 最新基本面 | `FinanceSnapshot` | `Rows` 用完整证券代码索引 SDK 的 `FinanceInfo`，每个请求代码对应一条记录 |
+| 历史基本面 | `FinanceHistory` | 单只股票的 `FinanceReport` 按报告期及版本升序，`FinanceDay` 按日期升序。缺失的每日指标为 nil |
 | 历史日历 | `WorkdaySnapshot` | 限定市场、来源和覆盖日期闭区间 |
 
 `ValidateDays` 和 `ValidateMinutes` 用于检查记录及源时间格式。分钟校验还检查指定年份。需检查写入范围、处理空批次或提交覆盖状态时，按[行情契约](../docs/storage.md#行情契约)执行。

@@ -114,7 +114,7 @@ func TestMinuteRangeConfig(t *testing.T) {
 		t.Fatal("range scope or configuration not isolated")
 	}
 	cfg.StartAt = ""
-	if got := newService().Start().Format("20060102"); got != "20220301" {
+	if got := newService().Start(); !got.IsZero() {
 		t.Fatal(got)
 	}
 }
@@ -352,21 +352,6 @@ func TestMinuteLunchBackfill(t *testing.T) {
 	early, prev, raw, fixed, next := at("11:28", 100), at("11:29", 200), at("13:00", 300), at("11:30", 300), at("13:01", 400)
 	original := []*model.KlineMinute{early, prev, raw}
 	corrected := []*model.KlineMinute{prev, fixed, next}
-	t.Run("insert only keeps local clock", func(t *testing.T) {
-		s := minuteTestService(t, Config{Codes: []string{"sz.000001"}, StartAt: "20250106", EndAt: "20250106", WriteMode: InsertOnly})
-		code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
-		if err := s.Bars().SaveMinute(code, 2025, "", original); err != nil {
-			t.Fatal(err)
-		}
-		err := pullMinutes(s, code, s.Start().AddDate(1, 0, 0), func(string) ([]*model.KlineMinute, error) { return corrected, nil }, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := s.Bars().QueryMinute(code, "", "")
-		if err != nil || !reflect.DeepEqual(got, []*model.KlineMinute{early, prev, raw, next}) {
-			t.Fatal(got, err)
-		}
-	})
 	want := []*model.KlineMinute{early, prev, fixed, next}
 	independent := []*model.KlineMinute{prev, fixed, raw, next}
 	changed := *fixed
@@ -411,22 +396,7 @@ func TestMinuteLunchBackfill(t *testing.T) {
 	}
 }
 
-func TestWriteModeConfig(t *testing.T) {
-	cfg := Config{Store: testStore(t.Name()), Codes: []string{"sz.000001"}, Day: true, WriteMode: WriteMode(9)}
-	if _, err := New(&cfg); err == nil || !strings.Contains(err.Error(), "WriteMode") {
-		t.Fatal(err)
-	}
-	cfg.WriteMode = InsertOnly
-	if _, err := New(&cfg); err == nil || !strings.Contains(err.Error(), "DayTailStore") {
-		t.Fatal(err)
-	}
-	cfg.Day, cfg.Minute = false, true
-	if _, err := New(&cfg); err == nil || !strings.Contains(err.Error(), "MinuteRangeStore") {
-		t.Fatal(err)
-	}
-}
-
-func TestRangeBothWriteModes(t *testing.T) {
+func TestRangeCorrectionsAreIdempotent(t *testing.T) {
 	store := minuteTestStore(t)
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	oldDay := &model.KlineDay{Time: "2025-01-06", Close: 42, Volume: 3}
@@ -440,7 +410,7 @@ func TestRangeBothWriteModes(t *testing.T) {
 	c := &rangeClient{minuteMiddlewareClient: &minuteMiddlewareClient{}, rows: []tdx.Kline{
 		{Time: "2025-01-06 09:31", Volume: 1}, {Time: oldMin.Time, Volume: 2}, {Time: "2025-01-06 09:33", Volume: 3},
 	}}
-	cfg := Config{Store: store, Day: true, Minute: true, Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c}, StartAt: "20250106", EndAt: "20250107", WriteMode: InsertOnly}
+	cfg := Config{Store: store, Day: true, Minute: true, Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c}, StartAt: "20250106", EndAt: "20250107"}
 	var results []FetchResult
 	cfg.OnEvent = func(e Event) {
 		if e.Stage != "" {
@@ -457,43 +427,23 @@ func TestRangeBothWriteModes(t *testing.T) {
 			t.Fatal(results)
 		}
 		for j, r := range results {
-			if r.Inserted != (1-n)*(j+1) || r.Saved != r.Inserted || r.Updated != 0 || r.Retained != 1+n*(j+1) {
+			if r.Inserted != (1-n)*(j+1) || r.Saved != j+2 || r.Updated != 1-n || r.Retained != n*(j+2) {
 				t.Fatal(n, j, r)
 			}
 		}
 		days, err := store.QueryDay(code, "", "")
-		if err != nil || !reflect.DeepEqual(days, []*model.KlineDay{oldDay, {Time: "2025-01-07", Volume: 1000}}) {
+		if err != nil || !reflect.DeepEqual(days, []*model.KlineDay{{Time: oldDay.Time, Volume: 1000}, {Time: "2025-01-07", Volume: 1000}}) {
 			t.Fatal(days, err)
 		}
 		mins, err := store.QueryMinute(code, "", "")
-		if err != nil || !reflect.DeepEqual(mins, []*model.KlineMinute{minuteRow(c.rows[0]), oldMin, minuteRow(c.rows[2])}) {
+		if err != nil || !reflect.DeepEqual(mins, []*model.KlineMinute{minuteRow(c.rows[0]), minuteRow(c.rows[1]), minuteRow(c.rows[2])}) {
 			t.Fatal(mins, err)
 		}
 	}
-	results = nil
-	cfg.WriteMode = Merge
-	merge := minuteTestService(t, cfg)
-	if merge.updateKey("pull") == s.updateKey("pull") {
-		t.Fatal("write mode reused task key")
-	}
-	if err := merge.Update(true); err != nil {
-		t.Fatal(err)
-	}
-	if len(results) != 2 || results[0].Updated != 1 || results[0].Retained != 1 || results[1].Updated != 1 || results[1].Retained != 2 || results[1].Inserted != 0 {
-		t.Fatal(results)
-	}
-	days, err := store.QueryDay(code, "", "")
-	if err != nil || len(days) != 2 || days[0].Volume != 1000 {
-		t.Fatal(days, err)
-	}
-	mins, err := store.QueryMinute(code, "", "")
-	if err != nil || len(mins) != 3 || !reflect.DeepEqual(mins[1], minuteRow(c.rows[1])) {
-		t.Fatal(mins, err)
-	}
 }
 
-func TestInsertOnlyIncrement(t *testing.T) {
-	s := minuteTestService(t, Config{StartAt: "20250101", Codes: []string{"sz.000001"}, WriteMode: InsertOnly})
+func TestIncrementCorrectsLastAndInsertsNew(t *testing.T) {
+	s := minuteTestService(t, Config{StartAt: "20250101", Codes: []string{"sz.000001"}})
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	day := &model.KlineDay{Time: "2025-01-06", Close: 1}
 	m := &model.KlineMinute{Time: "2025-01-06 10:00", Close: 2}
@@ -504,7 +454,7 @@ func TestInsertOnlyIncrement(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err := pullDaysResult(s, code, dayResponse(t, day.Time, tdx.Kline{Time: day.Time, Close: 9}, tdx.Kline{Time: "2025-01-07", Close: 3}))
-	if err != nil || d.Saved != 1 {
+	if err != nil || d.Saved != 2 || d.Inserted != 1 || d.Updated != 1 {
 		t.Fatal(d, err)
 	}
 	mins, err := pullMinutesResult(s, code, s.Start().AddDate(0, 1, 0), func(from string) ([]*model.KlineMinute, error) {
@@ -513,15 +463,15 @@ func TestInsertOnlyIncrement(t *testing.T) {
 		}
 		return []*model.KlineMinute{{Time: m.Time, Close: 9}, {Time: "2025-01-06 10:01", Close: 4}}, nil
 	}, nil)
-	if err != nil || mins.Saved != 1 {
+	if err != nil || mins.Saved != 2 || mins.Inserted != 1 || mins.Updated != 1 {
 		t.Fatal(mins, err)
 	}
 	ds, err := s.Bars().QueryDay(code, "", "")
-	if err != nil || len(ds) != 2 || *ds[0] != *day || ds[1].Close != 3 {
+	if err != nil || len(ds) != 2 || ds[0].Time != day.Time || ds[0].Close != 9 || ds[1].Close != 3 {
 		t.Fatal(ds, err)
 	}
 	ms, err := s.Bars().QueryMinute(code, "", "")
-	if err != nil || len(ms) != 2 || *ms[0] != *m || ms[1].Close != 4 {
+	if err != nil || len(ms) != 2 || ms[0].Time != m.Time || ms[0].Close != 9 || ms[1].Close != 4 {
 		t.Fatal(ms, err)
 	}
 }
@@ -567,81 +517,61 @@ func TestFallbackRangeRefreshesTradingDays(t *testing.T) {
 
 func TestFallbackAuctionPair(t *testing.T) {
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
-	for _, mode := range []WriteMode{Merge, InsertOnly} {
-		for _, tc := range []struct {
-			clock    string
-			volume   int64
-			amount   *float64
-			conflict bool
-		}{
-			{"09:30", 100, testAmount(1100), true}, {"09:30", 100, testAmount(1000), false},
-			{"09:31", 500, testAmount(5800), true}, {"09:31", 500, testAmount(5700), false},
-			{"09:31", 500, nil, true},
-		} {
-			c := &rangeClient{minuteMiddlewareClient: &minuteMiddlewareClient{requests: map[string]int{}}}
-			s := minuteTestService(t, Config{
-				Codes: []string{code.Key()}, Pool: fixedPool[tdx.StClient]{c}, Minute: true,
-				StartAt: "20250106", EndAt: "20250106", WriteMode: mode,
-				MinuteSteps: map[protocol.MarketID][]MinuteStep{code.Market: {TradeFallback}},
-			})
-			old := []*model.KlineMinute{{Time: "2025-01-06 " + tc.clock, Volume: tc.volume, Amount: tc.amount}}
-			if err := s.Bars().SaveMinute(code, 2025, "", old); err != nil {
-				t.Fatal(err)
-			}
-			err := s.Update(true)
-			if (err != nil) != tc.conflict || err != nil && !strings.Contains(err.Error(), "无法成对补入") {
-				t.Fatalf("mode=%v case=%+v err=%v", mode, tc, err)
-			}
-			rows, err := s.Bars().QueryMinute(code, "", "")
-			if err != nil || tc.conflict && !reflect.DeepEqual(rows, old) || !tc.conflict && len(rows) != 241 {
-				t.Fatal(mode, tc, len(rows), err)
-			}
-			if cov, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || (cov == nil) != tc.conflict {
-				t.Fatal(mode, tc, cov, err)
-			}
+	for _, tc := range []struct {
+		clock    string
+		volume   int64
+		amount   *float64
+		conflict bool
+	}{
+		{"09:30", 100, testAmount(1100), true}, {"09:30", 100, testAmount(1000), false},
+		{"09:31", 500, testAmount(5800), true}, {"09:31", 500, testAmount(5700), false},
+		{"09:31", 500, nil, true},
+	} {
+		c := &rangeClient{minuteMiddlewareClient: &minuteMiddlewareClient{requests: map[string]int{}}}
+		s := minuteTestService(t, Config{
+			Codes: []string{code.Key()}, Pool: fixedPool[tdx.StClient]{c}, Minute: true,
+			StartAt: "20250106", EndAt: "20250106",
+			MinuteSteps: map[protocol.MarketID][]MinuteStep{code.Market: {TradeFallback}},
+		})
+		old := []*model.KlineMinute{{Time: "2025-01-06 " + tc.clock, Volume: tc.volume, Amount: tc.amount}}
+		if err := s.Bars().SaveMinute(code, 2025, "", old); err != nil {
+			t.Fatal(err)
+		}
+		err := s.Update(true)
+		if (err != nil) != tc.conflict || err != nil && !strings.Contains(err.Error(), "无法成对补入") {
+			t.Fatalf("case=%+v err=%v", tc, err)
+		}
+		rows, err := s.Bars().QueryMinute(code, "", "")
+		if err != nil || tc.conflict && !reflect.DeepEqual(rows, old) || !tc.conflict && len(rows) != 241 {
+			t.Fatal(tc, len(rows), err)
+		}
+		if cov, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || (cov == nil) != tc.conflict {
+			t.Fatal(tc, cov, err)
 		}
 	}
 }
 
-func TestInsertOnlyFallbackAllowsMergeCorrection(t *testing.T) {
+func TestFallbackRechecksPartialCoverageBeforeCompletingYear(t *testing.T) {
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
-	for _, tc := range []struct {
-		end       string
-		tailStart string
-		tailMode  WriteMode
-	}{
-		{end: ""}, {end: "20251231"}, {end: "20250106"},
-		{"20250106", "20250107", InsertOnly},
-		{"20250106", "20250107", Merge},
-		{"20250107", "20250107", Merge},
-	} {
-		end := tc.end
-		c := &fallbackRangeClient{days: []tdx.Kline{{Time: "2025-01-06", Volume: 1000}}}
+	day := time.Date(2025, 1, 6, 0, 0, 0, 0, protocol.Location())
+	for _, through := range []string{"2025-01-07 00:00", "2025-01-08 00:00"} {
+		c := &fallbackRangeClient{days: []tdx.Kline{{Time: "2025-01-06", Volume: 1000}, {Time: "2025-01-07", Volume: 1000}}}
 		c.minuteMiddlewareClient = &minuteMiddlewareClient{requests: map[string]int{}}
 		c.rows = []tdx.Kline{{Time: "2025-01-06 13:01", Volume: 400, Close: 13}}
 		cfg := Config{
 			Store: minuteTestStore(t), Codes: []string{code.Key()}, Pool: fixedPool[tdx.StClient]{c}, Minute: true,
-			StartAt: "20250106", EndAt: end, WriteMode: InsertOnly,
+			StartAt: "20250107", EndAt: "20251231",
 			MinuteSteps: map[protocol.MarketID][]MinuteStep{code.Market: {TradeFallback}},
 		}
-		old := &model.KlineMinute{Time: c.rows[0].Time, Volume: 400, Close: 12}
-		if err := cfg.Store.SaveMinute(code, 2025, "", []*model.KlineMinute{old}, nil); err != nil {
-			t.Fatal(err)
+		// 旧库前段可能保留旧价。只补后段时，即使覆盖相接或重叠，也不能认定整年已完成。
+		old := coverageTestMinutes(t, day)
+		old[121].Source, old[121].Close = "", 12
+		if through == "2025-01-08 00:00" {
+			old = append(old, coverageTestMinutes(t, day.AddDate(0, 0, 1))...)
 		}
-		if tc.tailStart != "" {
-			// 前段保留了旧价。后段即使切回 Merge，也没有查询 1 月 6 日。
-			c.days = append(c.days, tdx.Kline{Time: "2025-01-07", Volume: 1000})
-			if err := minuteTestService(t, cfg).Update(true); err != nil {
-				t.Fatal(err)
-			}
-			cfg.StartAt, cfg.EndAt, cfg.WriteMode = tc.tailStart, "20251231", tc.tailMode
-		} else if end == "20250106" {
-			// 已有年末覆盖时，短区间回补也可能拼出年度完成标记。
-			next := time.Date(2025, 1, 7, 0, 0, 0, 0, protocol.Location())
-			mark := &model.MinuteCoverage{From: "2025-01-07 00:00", Through: "2026-01-01 00:00", TradeFallback: true, IntradayVolumeChecked: true}
-			if err := cfg.Store.SaveMinute(code, 2025, mark.From, coverageTestMinutes(t, next), mark); err != nil {
-				t.Fatal(err)
-			}
+		mark := &model.MinuteCoverage{From: "2025-01-06 00:00", Through: through, TradeFallback: true}
+		if err := cfg.Store.SaveMinute(code, 2025, mark.From, old, mark); err != nil {
+			t.Fatal(err)
 		}
 		for round, price := range []float64{12, 13} {
 			clear(c.requests)
@@ -649,24 +579,24 @@ func TestInsertOnlyFallbackAllowsMergeCorrection(t *testing.T) {
 			if err := s.UpdateWithOptions(t.Context(), UpdateOptions{AllowEarly: true, Recheck: true}); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := s.Bars().QueryMinute(code, old.Time, old.Time)
+			rows, err := s.Bars().QueryMinute(code, old[121].Time, old[121].Time)
 			if err != nil || len(rows) != 1 || rows[0].Close != price {
-				t.Fatalf("case=%+v round=%d 未写入预期收盘价 %v，行数=%d err=%v", tc, round, price, len(rows), err)
+				t.Fatal(through, round, rows, err)
 			}
-			if done, err := s.Bars().MinuteYearComplete(code, 2025, "2025-01-06 00:00"); err != nil || done != (round == 1) {
-				t.Errorf("case=%+v round=%d 年度完成=%v err=%v", tc, round, done, err)
+			if done, err := s.Bars().MinuteYearComplete(code, 2025, mark.From); err != nil || done != (round == 1) {
+				t.Fatal(through, round, done, err)
 			}
-			cfg.WriteMode, cfg.StartAt, cfg.EndAt = Merge, "20250106", ""
+			cfg.StartAt, cfg.EndAt = "20250106", ""
 		}
 	}
 }
 
-func TestInsertOnlyFallback(t *testing.T) {
+func TestFallbackUpdatesExistingAuction(t *testing.T) {
 	amount := 6700.0
 	c := &rangeClient{minuteMiddlewareClient: &minuteMiddlewareClient{requests: map[string]int{}}, rows: []tdx.Kline{
 		{Time: "2025-01-06 09:31", Open: 10, High: 12, Low: 10, Close: 11, Volume: 600, Amount: &amount},
 	}}
-	cfg := Config{Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c}, StartAt: "20250106", EndAt: "20250106", WriteMode: InsertOnly,
+	cfg := Config{Codes: []string{"sz.000001"}, Pool: fixedPool[tdx.StClient]{c}, StartAt: "20250106", EndAt: "20250106",
 		MinuteSteps: map[protocol.MarketID][]MinuteStep{protocol.MarketSZ: {SplitAuction, TradeFallback, MinuteFunc(func(ctx *MinuteContext) error { ctx.Bars[0].Close = 777; return nil })}}}
 	s := minuteTestService(t, cfg)
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
@@ -678,16 +608,16 @@ func TestInsertOnlyFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.Bars().QueryMinute(code, "", "")
-	if err != nil || len(got) != 241 || !reflect.DeepEqual(got[:2], old) {
+	if err != nil || len(got) != 241 || got[0].Source != "" || got[0].Close != 777 || got[0].Volume != 100 || got[1].Volume != 500 || got[1].Close != 11 {
 		t.Fatal(len(got), err)
 	}
 	cov, err := s.Bars().QueryMinuteCoverage(code, 2025)
-	if err != nil || cov == nil || !cov.IntradayVolumeChecked || cov.Through != "2025-01-07 00:00" {
+	if err != nil || cov == nil || !cov.TradeFallback || cov.Through != "2025-01-07 00:00" {
 		t.Fatal(cov, err)
 	}
 }
 
-func TestInsertOnlyZeroAuction(t *testing.T) {
+func TestRangeReplacesZeroAuction(t *testing.T) {
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	amount, zero := 6700.0, 0.0
 	first := tdx.Kline{Time: "2025-01-06 09:31", Open: 10, High: 12, Low: 10, Close: 11, Volume: 600, Amount: &amount}
@@ -704,35 +634,38 @@ func TestInsertOnlyZeroAuction(t *testing.T) {
 			c := &rangeClient{minuteMiddlewareClient: &minuteMiddlewareClient{requests: map[string]int{}}, rows: []tdx.Kline{first}}
 			s := minuteTestService(t, Config{
 				Codes: []string{code.Key()}, Pool: fixedPool[tdx.StClient]{c},
-				StartAt: "20250106", EndAt: "20250106", WriteMode: InsertOnly,
+				StartAt: "20250106", EndAt: "20250106",
 				MinuteSteps: map[protocol.MarketID][]MinuteStep{code.Market: tc.steps},
 			})
 			if err := s.Bars().SaveMinute(code, 2025, "", []*model.KlineMinute{old}); err != nil {
 				t.Fatal(err)
 			}
-			err := s.Update(true)
-			conflict := len(tc.steps) > 0
-			if (err != nil) != conflict || err != nil && !strings.Contains(err.Error(), "无法成对补入") {
-				t.Fatalf("conflict=%v err=%v", conflict, err)
+			if err := s.Update(true); err != nil {
+				t.Fatal(err)
 			}
-			want := []*model.KlineMinute{old}
-			if !conflict {
-				want = append(want, minuteRow(first))
-			}
-			if got, err := s.Bars().QueryMinute(code, "", ""); err != nil || !reflect.DeepEqual(got, want) {
+			got, err := s.Bars().QueryMinute(code, "", "")
+			if err != nil || len(got) < 2 || got[0].Time != old.Time || got[1].Time != first.Time {
 				t.Fatal(got, err)
 			}
-			if _, done, err := s.store.LoadUpdate(s.updateKey("pull:sz")); err != nil || done == conflict {
+			if len(tc.steps) == 0 {
+				if !reflect.DeepEqual(got, []*model.KlineMinute{old, minuteRow(first)}) {
+					t.Fatal(got)
+				}
+			} else if got[0].Volume != 100 || got[1].Volume != 500 {
+				t.Fatal(got[0], got[1])
+			}
+			if _, done, err := s.store.LoadUpdate(s.updateKey("pull:sz")); err != nil || !done {
 				t.Fatal(done, err)
 			}
-			if cov, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || cov != nil {
+			cov, err := s.Bars().QueryMinuteCoverage(code, 2025)
+			if err != nil || (cov != nil) != (tc.name == "fallback") {
 				t.Fatal(cov, err)
 			}
 		})
 	}
 }
 
-func TestInsertOnlyFallbackNativeCoverage(t *testing.T) {
+func TestFallbackNativeCoverageAfterCorrection(t *testing.T) {
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	day := time.Date(2025, 1, 6, 0, 0, 0, 0, protocol.Location())
 	now := day.AddDate(1, 0, 0)
@@ -756,67 +689,30 @@ func TestInsertOnlyFallbackNativeCoverage(t *testing.T) {
 			return nil, nil
 		},
 	}
-	for _, tc := range []struct {
-		name   string
-		volume int64
-		live   bool
-	}{
-		{"mismatch", 300, false}, {"match", 400, false}, {"recheck next day", 300, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := minuteTestStore(t)
-			cfg := Config{Store: store, Codes: []string{code.Key()}, StartAt: "20250101", Minute: true, WriteMode: InsertOnly,
-				MinuteSteps: map[protocol.MarketID][]MinuteStep{code.Market: fallback.steps}}
-			old := &model.KlineMinute{Time: "2025-01-06 13:01", Volume: tc.volume}
-			if err := store.SaveMinute(code, 2025, "", []*model.KlineMinute{old}, nil); err != nil {
-				t.Fatal(err)
-			}
-			s := minuteTestService(t, cfg)
-			if tc.live {
-				if err := pullMinutes(s, code, day.Add(16*time.Hour), fetch, fallback); err != nil {
-					t.Fatal(err)
-				}
-				if cov, err := store.QueryMinuteCoverage(code, 2025); err != nil || cov == nil || cov.Through != "2025-01-06 00:00" {
-					t.Fatal(cov, err)
-				}
-				if err := pullMinutes(s, code, day.AddDate(0, 0, 1), fetch, fallback); err == nil || !strings.Contains(err.Error(), "900") {
-					t.Fatal("次日应复核旧分钟", err)
-				}
-				if cov, err := store.QueryMinuteCoverage(code, 2025); err != nil || cov == nil || cov.Through != "2025-01-06 00:00" {
-					t.Fatal(cov, err)
-				}
-				return
-			}
-			result, err := pullMinutesResult(s, code, now, fetch, fallback)
-			cov, e := store.QueryMinuteCoverage(code, 2025)
-			if e != nil {
-				t.Fatal(e)
-			}
-			rows, e := store.QueryMinute(code, "", "")
-			if e != nil {
-				t.Fatal(e)
-			}
-			if tc.volume == 400 {
-				if err != nil || result.Inserted != 240 || len(rows) != 241 || *rows[121] != *old || !minuteDayCovered(cov, "2025-01-06") {
-					t.Fatal(result, err, cov)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), "900") || result.Inserted != 0 || cov != nil || !reflect.DeepEqual(rows, []*model.KlineMinute{old}) {
-				t.Errorf("不应提交量不符的混合日或推进覆盖，结果=%+v err=%v 覆盖=%+v 行数=%d", result, err, cov, len(rows))
-			}
-			cfg.WriteMode = Merge
-			if err := pullMinutes(minuteTestService(t, cfg), code, now, fetch, fallback); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := store.QueryMinute(code, "", ""); err != nil || !reflect.DeepEqual(got, native) {
-				t.Fatal("Merge 未能恢复完整原生数据", len(got), err)
-			}
-		})
+	for _, volume := range []int64{300, 400} {
+		s := minuteTestService(t, Config{Codes: []string{code.Key()}, Minute: true, StartAt: "20250101",
+			MinuteSteps: map[protocol.MarketID][]MinuteStep{code.Market: fallback.steps}})
+		old := &model.KlineMinute{Time: "2025-01-06 13:01", Volume: volume, Close: 123}
+		if err := s.Bars().SaveMinute(code, 2025, "", []*model.KlineMinute{old}); err != nil {
+			t.Fatal(err)
+		}
+		result, err := pullMinutesResult(s, code, now, fetch, fallback)
+		if err != nil || result.Inserted != 240 || result.Updated != 1 {
+			t.Fatal(result, err)
+		}
+		if got, err := s.Bars().QueryMinute(code, "", ""); err != nil || !reflect.DeepEqual(got, native) {
+			t.Fatal(len(got), err)
+		}
+		if done, err := s.Bars().MinuteYearComplete(code, 2025, "2025-01-01 00:00"); err != nil || !done {
+			t.Fatal(done, err)
+		}
+		if next, err := pullMinutesResult(s, code, now.AddDate(0, 0, 1), fetch, fallback); err != nil || next.Fetched != 0 {
+			t.Fatal(next, err)
+		}
 	}
 }
 
-func TestMergeFallbackAfterInsertOnly(t *testing.T) {
+func TestFallbackRetainsYearEndNativeMinutes(t *testing.T) {
 	day := time.Date(2025, 12, 31, 0, 0, 0, 0, protocol.Location())
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	native := coverageTestMinutes(t, day)
@@ -826,24 +722,28 @@ func TestMergeFallbackAfterInsertOnly(t *testing.T) {
 	fallback := &minuteFallback{
 		steps: []MinuteStep{TradeFallback},
 		days: func(time.Time) ([]tdx.Kline, error) {
-			return []tdx.Kline{{Time: day.Format(time.DateOnly), Volume: 1000}}, nil
+			return []tdx.Kline{
+				{Time: day.AddDate(0, 0, -1).Format(time.DateOnly), Volume: 0},
+				{Time: day.Format(time.DateOnly), Volume: 1000},
+			}, nil
 		},
-		trades: func(time.Time) (*tdx.TradeResp, error) {
-			t.Fatal("原生分钟齐全时不应请求分笔")
+		trades: testDayTrades(func(d time.Time) (protocol.Trades, error) {
+			if d.Equal(day) {
+				return nil, errors.New("原生分钟齐全时不应请求分笔")
+			}
 			return nil, nil
-		},
+		}),
 	}
 	for _, tc := range []struct {
 		name     string
 		response []*model.KlineMinute
-		recovery []*model.KlineMinute
 	}{
-		{"empty", nil, native},
-		{"partial", native[122:], native[121:]},
+		{"empty", nil},
+		{"partial", native[122:]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := minuteTestStore(t)
-			cfg := Config{Store: store, Codes: []string{code.Key()}, StartAt: "20250101", Minute: true, WriteMode: InsertOnly,
+			cfg := Config{Store: store, Codes: []string{code.Key()}, StartAt: "20250101", Minute: true,
 				MinuteSteps: map[protocol.MarketID][]MinuteStep{code.Market: fallback.steps}}
 			old := *native[121]
 			old.Volume = 300
@@ -859,14 +759,16 @@ func TestMergeFallbackAfterInsertOnly(t *testing.T) {
 				}, fallback)
 			}
 			closeTime := day.Add(16 * time.Hour)
-			if err := syncDay(closeTime, native); err != nil {
+			// 本次没有返回 13:01，合并后沿用旧分钟，当日留到跨年后检查。
+			partial := append([]*model.KlineMinute(nil), native[:121]...)
+			partial = append(partial, native[122:]...)
+			if err := syncDay(closeTime, partial); err != nil {
 				t.Fatal(err)
 			}
 			before, err := store.QueryMinuteCoverage(code, 2025)
 			if err != nil || before == nil || before.Through != "2025-12-31 00:00" {
 				t.Fatal(before, err)
 			}
-			cfg.WriteMode = Merge
 			if err := syncDay(closeTime, tc.response); err != nil {
 				t.Fatal(err)
 			}
@@ -874,22 +776,13 @@ func TestMergeFallbackAfterInsertOnly(t *testing.T) {
 				t.Error("当日沿用旧分钟不应推进覆盖", cov, err)
 			}
 			nextYear := day.AddDate(0, 0, 2)
-			if err := syncDay(nextYear, tc.response); err == nil || !strings.Contains(err.Error(), "900") {
-				t.Error("跨年应报告合并后的成交量不符", err)
+			if err := syncDay(nextYear, tc.response); err != nil {
+				t.Fatal(err)
 			}
 			want := append([]*model.KlineMinute(nil), native...)
 			want[121] = &old
-			if got, err := store.QueryMinute(code, "", ""); err != nil || !reflect.DeepEqual(got, want) {
-				t.Fatal("复核失败应保留旧快照", len(got), err)
-			}
-			if cov, err := store.QueryMinuteCoverage(code, 2025); err != nil || !reflect.DeepEqual(cov, before) {
-				t.Fatal("复核失败不应推进年度覆盖", cov, err)
-			}
-			if err := syncDay(nextYear, tc.recovery); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := store.QueryMinute(code, "", ""); err != nil || !reflect.DeepEqual(got, native) {
-				t.Fatal("未写入更正后的分钟", len(got), err)
+			if got, err := store.QueryMinute(code, native[0].Time, native[240].Time); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatal("应保留原生分钟", len(got), err)
 			}
 			if cov, err := store.QueryMinuteCoverage(code, 2025); err != nil || !minuteDayCovered(cov, "2025-12-31") || cov.Through != "2026-01-01 00:00" {
 				t.Fatal("更正后应完成年度覆盖", cov, err)
@@ -898,7 +791,7 @@ func TestMergeFallbackAfterInsertOnly(t *testing.T) {
 	}
 }
 
-func TestInsertOnlyKeepsIncompleteSyntheticDay(t *testing.T) {
+func TestRangeKeepsIncompleteSyntheticDay(t *testing.T) {
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	next := &model.KlineMinute{Time: "2025-01-07 09:31", Volume: 700}
 	for _, tc := range []struct {
@@ -908,7 +801,7 @@ func TestInsertOnlyKeepsIncompleteSyntheticDay(t *testing.T) {
 		{"history", "", "09:31", "09:30"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := minuteTestService(t, Config{Codes: []string{code.Key()}, StartAt: "20250106", EndAt: tc.end, WriteMode: InsertOnly})
+			s := minuteTestService(t, Config{Codes: []string{code.Key()}, StartAt: "20250106", EndAt: tc.end})
 			old := &model.KlineMinute{Time: "2025-01-06 " + tc.stored, Volume: 100, Source: model.MinuteSourceTrade}
 			if err := s.Bars().SaveMinute(code, 2025, "", []*model.KlineMinute{old}); err != nil {
 				t.Fatal(err)
@@ -918,7 +811,7 @@ func TestInsertOnlyKeepsIncompleteSyntheticDay(t *testing.T) {
 			}
 			for _, inserted := range []int{1, 0} {
 				result, err := pullMinutesResult(s, code, s.Start().AddDate(1, 0, 0), fetch, nil)
-				if err != nil || result.Inserted != inserted || result.Saved != inserted || result.Retained != 2-inserted {
+				if err != nil || result.Inserted != inserted || result.Saved != 2 || result.Retained != 2-inserted {
 					t.Fatal(result, err)
 				}
 				if rows, err := s.Bars().QueryMinute(code, "", ""); err != nil || !reflect.DeepEqual(rows, []*model.KlineMinute{old, next}) {
@@ -932,24 +825,20 @@ func TestInsertOnlyKeepsIncompleteSyntheticDay(t *testing.T) {
 	}
 }
 
-func TestInsertOnlyAuctionPair(t *testing.T) {
+func TestRangeCorrectsBothAuctionMinutes(t *testing.T) {
 	code := model.Code{Market: protocol.MarketSZ, Code: "sz000001"}
 	pair := []*model.KlineMinute{{Time: "2025-01-06 09:30", Volume: 100}, {Time: "2025-01-06 09:31", Volume: 500}}
-	for i, old := range []*model.KlineMinute{pair[0], pair[1], {Time: pair[1].Time, Volume: 600}} {
-		s := minuteTestService(t, Config{Codes: []string{code.Key()}, StartAt: "20250106", EndAt: "20250106", WriteMode: InsertOnly})
+	for _, old := range []*model.KlineMinute{pair[0], pair[1], {Time: pair[1].Time, Volume: 600}} {
+		s := minuteTestService(t, Config{Codes: []string{code.Key()}, StartAt: "20250106", EndAt: "20250106"})
 		if err := s.Bars().SaveMinute(code, 2025, "", []*model.KlineMinute{old}); err != nil {
 			t.Fatal(err)
 		}
 		err := pullMinutes(s, code, s.Start().AddDate(1, 0, 0), func(string) ([]*model.KlineMinute, error) { return append([]*model.KlineMinute{}, pair...), nil }, nil)
-		if (err != nil) != (i == 2) {
-			t.Fatalf("old=%+v err=%v", old, err)
-		}
-		want := pair
-		if i == 2 {
-			want = []*model.KlineMinute{old}
+		if err != nil {
+			t.Fatal(err)
 		}
 		got, err := s.Bars().QueryMinute(code, "", "")
-		if err != nil || !reflect.DeepEqual(got, want) {
+		if err != nil || !reflect.DeepEqual(got, pair) {
 			t.Fatal(got, err)
 		}
 	}

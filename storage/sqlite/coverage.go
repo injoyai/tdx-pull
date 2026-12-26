@@ -33,7 +33,7 @@ func (s *PullStore) QueryMinuteCoverage(code model.Code, year int) (*model.Minut
 }
 
 func (c coverageRecord) coverage() *model.MinuteCoverage {
-	return &model.MinuteCoverage{From: c.From, Through: c.Through, TradeFallback: c.TradeFallback, IntradayVolumeChecked: c.MergedVolumeChecked}
+	return &model.MinuteCoverage{From: c.From, Through: c.Through, TradeFallback: c.TradeFallback}
 }
 
 func saveMinuteRows(db *xorm.Engine, batch storage.MinuteRange) error {
@@ -55,12 +55,7 @@ func saveMinuteRows(db *xorm.Engine, batch storage.MinuteRange) error {
 			}
 			return writeMin(session, batch)
 		}
-		query := session.ID(1)
-		if coverage == nil && before == "" {
-			// 普通写入也适用于尚未增加核验字段的旧库。
-			query = query.Cols("ID", "From", "Through", "TradeFallback")
-		}
-		has, err := query.Get(&old)
+		has, err := session.ID(1).Get(&old)
 		if err != nil {
 			return err
 		}
@@ -96,7 +91,7 @@ func saveMinuteRows(db *xorm.Engine, batch storage.MinuteRange) error {
 		}
 		_, err = session.Table("minuteCoverage").Insert(&coverageRecord{
 			ID: 1, From: next.From, Through: next.Through,
-			TradeFallback: next.TradeFallback, MergedVolumeChecked: next.IntradayVolumeChecked,
+			TradeFallback: next.TradeFallback,
 		})
 		return err
 	})

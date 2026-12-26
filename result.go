@@ -10,8 +10,9 @@ import (
 type Stage string
 
 const (
-	StageDay    Stage = "day"
-	StageMinute Stage = "minute"
+	StageDay            Stage = "day"
+	StageMinute         Stage = "minute"
+	StageFinanceHistory Stage = "finance_history"
 )
 
 type Status string
@@ -41,7 +42,7 @@ const (
 // Saved counts successfully saved rows, including replacements and fallback rows.
 // A local prefix retained only for the incremental snapshot check is excluded.
 // Inserted, Updated and Retained classify time keys in committed batches.
-// InsertOnly counts only additions in Saved. Partial saves survive errors.
+// Partial saves survive errors.
 // LatestTime is the latest SDK time in trading order, which may cross midnight.
 type FetchResult struct {
 	Known                       bool
@@ -53,13 +54,7 @@ type FetchResult struct {
 }
 
 // 分钟快照与合并结果按时间升序。仅比较参与合并的记录，跳过被时间修正移除的旧键。
-func (r *FetchResult) countMinutes(previous, rows []*model.KlineMinute, insertOnly bool) {
-	if insertOnly {
-		r.Inserted += len(rows) - len(previous)
-		r.Saved = r.Inserted
-		r.Retained += len(previous)
-		return
-	}
+func (r *FetchResult) countMinutes(previous, rows []*model.KlineMinute) {
 	for _, k := range rows {
 		for len(previous) > 0 && previous[0].Time < k.Time {
 			previous = previous[1:]

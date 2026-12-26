@@ -160,7 +160,7 @@ func TestDayRangeConflictRetries(t *testing.T) {
 		}
 		var event Event
 		s := minuteTestService(t, Config{Store: store, Pool: fixedPool[tdx.StClient]{client}, Codes: []string{code.Key()}, Day: true,
-			StartAt: "20250106", EndAt: "20250107", WriteMode: InsertOnly, Retry: attempts, RetryDelay: time.Nanosecond,
+			StartAt: "20250106", EndAt: "20250107", Retry: attempts, RetryDelay: time.Nanosecond,
 			OnEvent: func(e Event) {
 				if e.Stage == StageDay {
 					event = e
@@ -174,7 +174,8 @@ func TestDayRangeConflictRetries(t *testing.T) {
 			t.Fatal(done, err)
 		}
 		rows, err := store.QueryDay(code, "", "")
-		if err != nil || len(rows) != attempts || rows[0].Close != 12 || event.Result.Inserted != attempts-1 || event.Result.Retained != attempts-1 || attempts == 2 && rows[1].Close != 13 {
+		if err != nil || len(rows) != attempts || event.Result.Inserted != attempts-1 || event.Result.Updated != attempts-1 ||
+			attempts == 1 && rows[0].Close != 12 || attempts == 2 && (rows[0].Close != 10 || rows[1].Close != 13) {
 			t.Fatal(rows, event, err)
 		}
 	}

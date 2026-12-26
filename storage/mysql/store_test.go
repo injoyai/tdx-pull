@@ -121,7 +121,7 @@ func TestConditionalWrites(t *testing.T) {
 		t.Fatal(got)
 	}
 	rows := []*model.KlineMinute{{Time: "2025-01-03 09:30", Volume: 100}, {Time: "2025-01-03 09:31", Volume: 200}, {Time: "2025-01-03 09:32", Volume: 300}}
-	cov := &model.MinuteCoverage{From: rows[0].Time, Through: "2025-01-03 09:33", TradeFallback: true, IntradayVolumeChecked: true}
+	cov := &model.MinuteCoverage{From: rows[0].Time, Through: "2025-01-03 09:33", TradeFallback: true}
 	run(storage.ErrMinuteRangeChanged, func(db *Store) error {
 		return db.ReplaceMinuteRange(c, 2025, storage.MinuteRange{From: cov.From, Before: cov.Through, Rows: rows, Coverage: cov})
 	})
@@ -135,7 +135,7 @@ func TestConditionalWrites(t *testing.T) {
 	must(t, other.ReplaceMinuteRange(c, 2025, b))
 	left, err := s.QueryMinuteCoverage(c, 2025)
 	must(t, err)
-	if left == nil || !left.IntradayVolumeChecked || left.Through != change.Time {
+	if left == nil || !left.TradeFallback || left.From != cov.From || left.Through != change.Time {
 		t.Fatal(left)
 	}
 	b.PreviousCoverage = left
@@ -191,7 +191,7 @@ func TestUnverifiedMinuteEdit(t *testing.T) {
 	s, _ := testStore(t)
 	c := model.Code{Market: "sz", Code: "sz000001"}
 	rows := []*model.KlineMinute{{Time: "2025-01-03 09:30", Volume: 100}, {Time: "2025-01-03 09:32", Volume: 300}}
-	cov := &model.MinuteCoverage{From: rows[0].Time, Through: "2025-01-03 09:33", TradeFallback: true, IntradayVolumeChecked: true}
+	cov := &model.MinuteCoverage{From: rows[0].Time, Through: "2025-01-03 09:33", TradeFallback: true}
 	must(t, s.SaveMinute(c, 2025, "", rows, cov))
 	// 删尾起点在覆盖之外，但新插入的一条位于旧覆盖中间。
 	change := &model.KlineMinute{Time: "2025-01-03 09:31", Volume: 200}

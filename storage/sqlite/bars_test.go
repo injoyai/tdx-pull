@@ -536,7 +536,7 @@ func TestReplaceMinuteRangeChecksSnapshotAndCoverage(t *testing.T) {
 	from, before := "2026-01-05 09:30", "2026-01-05 09:31"
 	first := &model.KlineMinute{Time: from, Volume: 100, Amount: testAmount(1000)}
 	tail := &model.KlineMinute{Time: before, Volume: 200}
-	oldMark := &model.MinuteCoverage{From: from, Through: "2026-01-05 09:32", TradeFallback: true, IntradayVolumeChecked: true}
+	oldMark := &model.MinuteCoverage{From: from, Through: "2026-01-05 09:32", TradeFallback: true}
 	if err := s.SaveMinute(code, year, from, []*model.KlineMinute{first, tail}, oldMark); err != nil {
 		t.Fatal(err)
 	}
@@ -592,7 +592,6 @@ func TestReplaceMinuteRangeNativeCoverage(t *testing.T) {
 		{"2026-12-02 00:00", model.MinuteCoverage{From: from}},
 		{end, model.MinuteCoverage{From: "2026-11-30 00:00"}},
 		{end, model.MinuteCoverage{From: from, Through: end}},
-		{end, model.MinuteCoverage{From: from, IntradayVolumeChecked: true}},
 	} {
 		batch.Before, batch.Coverage = tc.before, &tc.mark
 		if err := s.ReplaceMinuteRange(code, 2026, batch); err == nil {

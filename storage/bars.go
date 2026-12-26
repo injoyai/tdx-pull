@@ -12,13 +12,14 @@ import (
 // 查询按源时间升序返回，空端点不限范围；无行情返回空、无最后时间返回空字符串。
 // SaveDay/SaveMinute 原子删除指定证券 Time>=from 的尾部后插入 rows；分钟只影响指定年。
 // 分笔覆盖与分钟数据同事务更新。coverage 非空时合并有效且相容的区间。
-// 普通写入改变已核验记录时，分笔覆盖只保留第一个变更之前的有效前缀。
+// 普通写入改变已覆盖记录时，分笔覆盖只保留第一个变更之前的有效前缀。
 // 空数据不删除行情或写完成标记。注入的存储由调用方关闭。
 type BarStore interface {
 	// 完成标记使用 Unix 秒，独立于行情源时间；pull 保存本轮已处理的更新窗口边界。
 	// 缺少记录时返回 has=false。
 	// LoadUpdate 只读；SaveUpdate 须支持首次写入和覆盖已有标记。
 	// pull:definition: 前缀下的标记使用负 int64 指纹，不是任务完成时间。
+	// pull:minute-snapshot: 保存查空时的本地快照指纹，须原样读写 int64。
 	LoadUpdate(key string) (unix int64, has bool, err error)
 	SaveUpdate(key string, unix int64) error
 	Identity() string
@@ -59,6 +60,12 @@ type DayRange struct {
 // ErrDayRangeChanged。拒绝越界和重复日期，空批次不写入。
 type DayRangeStore interface {
 	ApplyDayRange(code model.Code, batch DayRange) error
+}
+
+// MinuteYearStore 可选。FirstMinuteYear 返回该证券实际存有分钟记录的最早源年份。
+// 无记录返回 0，读取错误必须返回。空分表和空扫描标记都不算行情。
+type MinuteYearStore interface {
+	FirstMinuteYear(code model.Code) (int, error)
 }
 
 // ErrMinuteRangeChanged 表示快照已变化，调用方须重新读取后再试。

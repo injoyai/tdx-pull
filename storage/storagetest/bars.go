@@ -85,6 +85,27 @@ func Run(t *testing.T, factory Factory) {
 		check(t, err)
 		equal(t, scan, (*model.MinuteEmptyScan)(nil))
 	})
+	run("first_minute_year", func(t *testing.T, f Fixture) {
+		s, ok := f.Store.(storage.MinuteYearStore)
+		if !ok {
+			t.Skip("optional MinuteYearStore")
+		}
+		wantYear := func(want int) {
+			t.Helper()
+			got, err := s.FirstMinuteYear(c)
+			check(t, err)
+			equal(t, got, want)
+		}
+		wantYear(0)
+		other := model.Code{Market: c.Market, Code: "sz000002"}
+		check(t, f.Store.SaveMinute(other, 2012, "", []*model.KlineMinute{{Time: "2012-01-04 09:31"}}, nil))
+		check(t, f.Store.SaveMinuteEmptyScan(c, 2024, model.MinuteEmptyScan{CheckedAt: 123}))
+		wantYear(0)
+		check(t, f.Store.SaveMinute(c, 2026, "", []*model.KlineMinute{{Time: "2026-01-05 09:31"}}, nil))
+		wantYear(2026)
+		check(t, f.Store.SaveMinute(c, 2020, "", []*model.KlineMinute{{Time: "2020-01-02 09:31"}}, nil))
+		wantYear(2020)
+	})
 	run("day_patch", func(t *testing.T, f Fixture) {
 		s, ok := f.Store.(storage.DayRangeStore)
 		if !ok {
@@ -250,6 +271,22 @@ func Run(t *testing.T, factory Factory) {
 		check(t, err)
 		equal(t, got, separate)
 	})
+	run("fallback_resume", func(t *testing.T, f Fixture) {
+		s, ok := f.Store.(storage.MinuteRangeStore)
+		if !ok {
+			t.Skip("optional MinuteRangeStore")
+		}
+		rows := minutes()
+		old := &model.MinuteCoverage{From: "2025-01-01 00:00", Through: "2025-01-07 00:00", TradeFallback: true}
+		check(t, f.Store.SaveMinute(c, 2025, rows[0].Time, rows, old))
+		next := &model.MinuteCoverage{From: "2025-01-06 00:00", Through: "2025-01-08 00:00", TradeFallback: true}
+		check(t, s.ReplaceMinuteRange(c, 2025, storage.MinuteRange{
+			From: next.From, Before: next.Through, Previous: rows, PreviousCoverage: old, Rows: rows, Coverage: next,
+		}))
+		got, err := f.Store.QueryMinuteCoverage(c, 2025)
+		check(t, err)
+		equal(t, got, &model.MinuteCoverage{From: old.From, Through: next.Through, TradeFallback: true})
+	})
 	run("isolation", func(t *testing.T, f Fixture) {
 		s := f.Store
 		codes := []model.Code{c, {Market: protocol.MarketSH, Code: "sh000001"}, {Market: c.Market, Code: "sz000002"},
@@ -293,7 +330,11 @@ func Run(t *testing.T, factory Factory) {
 		_, has, err := s.LoadUpdate("b")
 		check(t, err)
 		equal(t, has, false)
-		for _, scan := range []model.MinuteEmptyScan{{From: "2025-01-01 00:00", CheckedAt: 123}, {From: "2025-02-01 00:00", CheckedAt: 456}} {
+		for _, scan := range []model.MinuteEmptyScan{
+			{From: "2025-01-01 00:00", CheckedAt: 123},
+			{From: "2025-02-01 00:00", CheckedAt: 456},
+			{From: "", CheckedAt: 789},
+		} {
 			check(t, s.SaveMinuteEmptyScan(c, 2025, scan))
 			got, err := s.LoadMinuteEmptyScan(c, 2025)
 			check(t, err)

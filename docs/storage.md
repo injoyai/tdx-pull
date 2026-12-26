@@ -4,7 +4,7 @@
 
 ## MySQL 接入
 
-调用 `mysql.New(dsn)` 并将返回的 `*mysql.Store` 传给 `pull.Config.Store`。支持 `DayTailStore`、`DayRangeStore`、`MinuteRangeStore` 和 `DefinitionStore`。元数据快照方法与下文 SQLite 示例相同。日线按市场和品类分表，分钟再按源年份分表。其他布局由应用实现 `storage.BarStore`。建表、权限与隔离测试见 [MySQL 使用说明](../storage/mysql/README.md)。
+调用 `mysql.New(dsn)` 并将返回的 `*mysql.Store` 传给 `pull.Config.Store`。支持 `DayTailStore`、`DayRangeStore`、`MinuteYearStore`、`MinuteRangeStore` 和 `DefinitionStore`。元数据快照方法与下文 SQLite 示例相同。日线按市场和品类分表，分钟再按源年份分表。其他布局由应用实现 `storage.BarStore`。建表、权限与隔离测试见 [MySQL 使用说明](../storage/mysql/README.md)。
 
 ## SQLite 接入
 
@@ -34,16 +34,26 @@ pool 与 ctx 由应用提供。只获取元数据无需存储或注册行情市�
 
 | 契约／具体类型 | 读取 | 写入 |
 | --- | --- | --- |
-| sqlite.Metadata 代码 | LoadCodes(ctx, exchanges) | ReplaceCodes(ctx, snapshot) |
-| sqlite.Metadata 股本 | LoadGbbq(ctx, codes) | ReplaceGbbq(ctx, snapshot) |
-| sqlite.Metadata 日历 | LoadWorkdays(ctx, market) | SaveWorkdays(ctx, snapshot) |
+| SQLite / MySQL 代码 | LoadCodes(ctx, exchanges) | ReplaceCodes(ctx, snapshot) |
+| SQLite / MySQL 股本 | LoadGbbq(ctx, codes) | ReplaceGbbq(ctx, snapshot) |
+| SQLite / MySQL 基本面 | LoadFinance(ctx, codes) | ReplaceFinance(ctx, snapshot) |
+| 历史基本面 | LastFinanceDay、LoadFinanceHistory | SaveFinanceHistory |
+| SQLite / MySQL 日历 | LoadWorkdays(ctx, market) | SaveWorkdays(ctx, snapshot) |
 | BarStore | 行情范围、最后时间和状态查询 | 增量行情、分钟覆盖与任务状态 |
 
 `CodeSnapshot.Exchanges` 按协议市场号明确替换范围。共享市场简称时，代码表的 `Exchange` 保存路由键，且 `CodeModel.FullCode()` 保留路由，允许不同路由保存同一证券代码。单路由仍沿用简称及原有存储格式。`GbbqSnapshot.Codes` 按完整证券代码限定替换范围。写入必须同时提交记录和 FetchedAt，失败保留旧记录与旧刷新状态。有效空快照仅清除指定范围。Load 返回调用方拥有的记录；缺少刷新状态时 FetchedAt 为零。查询多个范围时，FetchedAt 是这些范围中最早的刷新时间；任一范围未同步时返回零。
 
+`FinanceSnapshot` 按规范完整代码保存最新基本面。两种后端的 `finance` 表以代码为主键，记录保存 SDK 结构的 JSON，刷新状态使用 `finance:` 前缀。只替换所选证券，每个代码都必须有匹配的记录。查询部分尚未同步的范围时返回已有记录，`FetchedAt` 为零。
+
 日历只接受同市场、同来源、相交或相接的覆盖区间。保存时修正本次扫描范围，保留范围之外已知的日期，并与刷新时间原子提交。拒绝不同来源和不相接的区间。Status 的覆盖语义见[架构说明](data-architecture.md)。
 
 存储不负责代码分类、股本计算、分页、网络重试或调度。格式和范围校验由 model／pull 提供，存储实现仍应在修改数据前拒绝无效批次。事务边界是每次保存调用，不提供跨任务或跨进程调度锁。Fetch 成功仅代表获取完成；持久化成功后才可视为已提交。
+
+### 历史基本面
+
+仅同步历史基本面时需要在 `BarStore` 之外实现 [FinanceStore](../storage/finance.go)。`LoadGbbq` 读取现有股本快照。`LastFinanceDay` 返回该股票最后一个指标日期，空库返回空字符串。`LoadFinanceHistory(ctx, code, from, through)` 在同一读取视图内返回全部报告期及版本、日期闭区间内的每日指标和上次提交的批次时间。日期为 YYYY-MM-DD，空端点不限。
+
+`SaveFinanceHistory(ctx, previous, batch)` 在事务内比较上次时间，追加新财报版本，按日期合并本次指标，再保存 `history:` 刷新时间。写入基线已变化或批次时间未前进时返回 `storage.ErrFinanceChanged`。同一报告期从第 1 版连续追加，新版的可用日期不得早于上一版。校验同时覆盖库内末版与批次内版本，失败时整批回滚。空批次不写入，未返回的日期和版本保留。两种内置后端都使用 `finance_report`（代码、报告期、版本）和 `finance_day`（代码、日期）作为独立表，记录内容为 JSON。
 
 ## 行情契约
 
@@ -53,14 +63,18 @@ KlineDay／KlineMinute.Amount 与统一 Client 一样使用 *float64，nil 为�
 - 日线时间为 YYYY-MM-DD；分钟为 YYYY-MM-DD HH:MM。不推导 Unix 或来源时区。查询升序、包含 start/end，空端点不限范围。无记录返回空、最后时间返回空字符串。
 - SaveDay、SaveMinute 原子删除指定证券 Time>=from 的尾部后插入；from 为空表示覆盖全部日线或指定年分钟。空切片不删除行情或写覆盖状态。
 - 日线增量优先使用可选的 `storage.DayTailStore`。请求前通过 `LastDay` 读取最后一根，空表返回 nil。提交时，`ReplaceDayTail` 在同一事务中核对末条记录的时间、四价、量和金额（含空值状态），再替换本次响应实际覆盖的尾部。快照不同返回 `storage.ErrDayTailChanged`，保留当前数据。替换起点不早于快照末日，写入行不得早于替换起点。SQLite 和 MySQL 已实现该接口。其他后端如仅提供 `SaveDay`，同一证券的日线写入须由调用方串行执行。
-- SaveMinute 同时提交分钟线和覆盖状态。实际写入起点 from 可以晚于 coverage.From。普通写入新增、更改或删除核验范围内的记录时，分笔覆盖只保留最早变更之前的前缀。原样重写保留覆盖。
+- SQLite 和 MySQL 实现可选的 `storage.MinuteYearStore`。调用 `FirstMinuteYear(code)` 时按源年份升序核对已有年库或年表中的证券记录，无记录返回 0。空表、其他证券的数据和扫描标记不计入。未实现该接口时，pull 先按年查询末条，遇到空年再用 `QueryMinute` 核对更早的记录。
+- SaveMinute 同时提交分钟线和覆盖状态。实际写入起点 from 可以晚于 coverage.From。普通写入新增、更改或删除覆盖范围内的记录时，分笔覆盖只保留最早变更之前的前缀。原样重写保留覆盖。
 - 设置 `pull.Config.EndAt` 并启用日线时，存储需实现 `storage.DayRangeStore`。请求前用 QueryDay 读取闭区间 [From, Through]。ApplyDayRange 在同一事务内核对整个区间和 Previous，空值状态也须一致。有差异返回 `storage.ErrDayRangeChanged`。只写 Rows 中的日期，拒绝越界或重复日期，保留其余日期。空批次不写。
-- `InsertOnly` 在增量日线中要求 `DayTailStore`，在分钟中要求 `MinuteRangeStore`。pull 在提交前排除已有日线，分钟完整结果保留已有记录的所有字段。提交时仍需校验快照。若只插入时保留了本地记录，原生扫描和分笔补线均不新增年度完成标记，以免阻止后续默认模式接收更正。
-- 分笔覆盖不记录写入模式。若已有核验范围未到年末，本次从更晚日期扫到年末且两段相接或重叠，前段可能保留了旧价。因此两种模式均将本次覆盖截止限制到末根分钟的下一分钟。`InsertOnly` 保留旧分钟或与已有核验范围相接、重叠时也遵循该限制。若已有覆盖已到年末且与本次相接或重叠，`InsertOnly` 不提交新标记，由存储按实际写入保留有效范围。
+- 同步按源时间插入新记录，更新本次返回且通过校验的已有记录。范围合并保留未返回的记录，提交前仍需核对快照。
+- 若已有分笔覆盖范围未到年末，本次从更晚日期扫到年末且两段相接或重叠，前段仍可能保留旧价。此时覆盖截止最多推进到末根分钟的下一分钟，不能据此认定整年已完成。
 - 设置 `pull.Config.EndAt` 并启用分钟时，存储需要 `storage.MinuteRangeStore`。每年使用请求区间与该源年份的交集，截止边界为结束日次日零点或次年零点中较早者。原生回补不新建年度覆盖标记。默认增量模式的存储要求不变。
 - 分笔兜底使用 `storage.MinuteRangeStore.ReplaceMinuteRange`。替换范围为 `[From, Before)`，覆盖截止与替换截止分别管理。实现须在同一事务内检查该范围的原分钟快照及旧覆盖，然后替换分钟并更新覆盖。快照有变化时返回 `storage.ErrMinuteRangeChanged`，等待读取新快照后重试。区间外分钟保留，直接调用 SaveMinute 时仍按删尾契约执行。
 - 所有内置适配器的普通分钟同步在 SQLite、MySQL 和实现 `MinuteRangeStore` 的自定义存储中也使用上述快照校验。替换从当年请求起点开始，`Before` 为次年 1 月 1 日 00:00，包含本次响应遗漏的本地记录。从连续交易首分钟续跑时，支持竞价拆分的品种将竞价分钟一并纳入快照。SQLite 保留已核对且未变的前缀。增量批次的 `Coverage` 为空。原生历史扫描完成时，`Coverage` 只设置与批次起点相同的 `From`，须与该年分钟在同一事务内保存。仅实现 `BarStore` 的后端仍走 `SaveMinute`，同一品种同一年的并发写入由调用方协调。
-- 原生覆盖区间按现有语义合并。分笔兜底只合并 `IntradayVolumeChecked` 相同且相接或重叠的有效区间。该字段表示盘中分笔量与日线匹配，合并后钟面完整且盘中总量一致。SQLite 旧分笔标记在升级后按未核验读取。启用分笔兜底的自定义 BarStore 须持久化该字段，实现分笔覆盖的合并和失效，并在迁移时使此前未核对整日钟面的标记失效。空历史扫描的 7 天复查、更早请求范围和时钟回退检查由 pull 处理，后端只保存 From、CheckedAt。
+- 原生扫描和分笔补线用 `TradeFallback` 区分。分笔补线只合并相接或重叠的有效区间 `[From, Through)`，保留最早的有效起点。
+- 空历史扫描由 pull 核对请求范围和时钟。不限起止日期时，已查空且本地快照未变化的历史区间持续复用。只指定起点的增量更新在 7 天后复查。指定结束日期回补时忽略空扫描。后端按证券和年份原样保存 `From`、`CheckedAt`。`From` 为空字符串表示从历史起点至该年末的连续空区间，非空表示该年内的扫描起点。
+- 原生分钟查空且本地范围有记录时，pull 通过 `LoadUpdate/SaveUpdate` 按证券和年份保存 `pull:minute-snapshot:` 指纹。指纹包含扫描时间、范围起点、请求前的分钟及覆盖状态。读取时按有符号 int64 原样返回。指纹缺失或不匹配时重新扫描，不改变行情及覆盖的事务边界。
+- 不限起止日期时，分笔补线通过 `LoadUpdate/SaveUpdate` 单独保存查空时间（Unix 秒）。`pull:minute-fallback:` 键区分证券、年份和范围起点，独立于市场完成标记。原生分钟查空不能证明该范围没有交易日。
 - Identity 稳定且非空，区分数据集，用于任务去重；不得含凭证。相同数据集的连接使用同一身份。
 - 市场拉取全部成功才可写完成标记；某市场失败后重试不应影响其他已成功市场。
 

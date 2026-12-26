@@ -15,7 +15,7 @@ func (b Bars) QueryMinuteCoverage(code model.Code, year int) (*model.MinuteCover
 	return b.service.store.QueryMinuteCoverage(code, year)
 }
 
-// MinuteYearComplete 保留原生分钟扫描语义。分笔兜底须已核对盘中量，且覆盖至下一年零点。
+// MinuteYearComplete 保留原生分钟扫描语义。分笔兜底须覆盖至下一年零点。
 func (b Bars) MinuteYearComplete(code model.Code, year int, from string) (bool, error) {
 	if err := model.ValidateTimeRange(from, "", "2006-01-02 15:04"); err != nil {
 		return false, err
@@ -25,7 +25,7 @@ func (b Bars) MinuteYearComplete(code model.Code, year int, from string) (bool, 
 		return false, err
 	}
 	through := time.Date(year+1, 1, 1, 0, 0, 0, 0, b.service.Start().Location()).Format("2006-01-02 15:04")
-	return c.From <= from && (!c.TradeFallback || (c.IntradayVolumeChecked && c.Through >= through)), err
+	return c.From <= from && (!c.TradeFallback || c.Through >= through), err
 }
 
 // SaveMinuteComplete 将原生历史扫描数据及完成标记原子提交，空数据不写标记。
@@ -34,7 +34,7 @@ func (b Bars) SaveMinuteComplete(code model.Code, year int, from string, ks []*m
 }
 
 // SaveMinuteFallbackComplete 提交原生与合成数据，以及 [from,through) 已检查标记。
-// 调用方须处理所有缺失交易日、核对盘中分笔与日线量，并确认合并后的交易钟面和盘中合计量。
+// 调用方须按日线日期补齐缺失分钟。
 // 此入口沿用 SaveMinute 的删尾语义。有界替换使用 storage.MinuteRangeStore。
 func (b Bars) SaveMinuteFallbackComplete(code model.Code, year int, from, through string, ks []*model.KlineMinute) error {
 	if err := b.service.checkOpen(); err != nil {
@@ -50,7 +50,7 @@ func (b Bars) SaveMinuteFallbackComplete(code model.Code, year int, from, throug
 		return fmt.Errorf("pull: 无效分钟覆盖区间 %s..%s", from, through)
 	}
 	return b.saveMinuteCoverage(code, year, ks, model.MinuteCoverage{
-		From: from, Through: through, TradeFallback: true, IntradayVolumeChecked: true,
+		From: from, Through: through, TradeFallback: true,
 	})
 }
 

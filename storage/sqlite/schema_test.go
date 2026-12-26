@@ -58,38 +58,25 @@ func TestMinuteSchemaWithoutTimestampColumns(t *testing.T) {
 	}
 }
 
-func TestMinuteCoverageReadsLegacySchema(t *testing.T) {
+func TestMinuteCoverageSchema(t *testing.T) {
 	store := testStore(t)
 	code := model.Code{Market: protocol.MarketSH, Code: "sh600000"}
 	rows := []*model.KlineMinute{{Time: "2025-01-06 09:31", Close: 10}}
-	if err := store.SaveMinute(code, 2025, rows[0].Time, rows, nil); err != nil {
+	mark := &model.MinuteCoverage{From: "2025-01-01 00:00", Through: "2025-01-07 00:00", TradeFallback: true}
+	if err := store.SaveMinute(code, 2025, rows[0].Time, rows, mark); err != nil {
 		t.Fatal(err)
 	}
 	db, release, err := store.openMinute(code, 2025)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, stmt := range []string{
-		"CREATE TABLE minuteCoverage (ID INTEGER PRIMARY KEY, [From] TEXT, Through TEXT, TradeFallback INTEGER, TradeVolumeChecked INTEGER DEFAULT 0, IntradayVolumeChecked INTEGER DEFAULT 0)",
-		"INSERT INTO minuteCoverage VALUES (1, '2025-01-01 00:00', '2026-01-01 00:00', 1, 1, 1)",
-	} {
-		if _, err := db.Exec(stmt); err != nil {
-			release()
-			t.Fatal(err)
-		}
-	}
+	columns, err := db.QueryString("PRAGMA table_info('minuteCoverage')")
 	release()
-
-	old, err := store.QueryMinuteCoverage(code, 2025)
-	if err != nil || old == nil || !old.TradeFallback || old.IntradayVolumeChecked {
-		t.Fatal("没有检查完整钟面的旧覆盖标记应迁移为未校验", old, err)
-	}
-	checked := &model.MinuteCoverage{From: "2025-01-06 00:00", Through: old.Through, TradeFallback: true, IntradayVolumeChecked: true}
-	if err := store.SaveMinute(code, 2025, rows[0].Time, rows, checked); err != nil {
-		t.Fatal(err)
+	if err != nil || len(columns) != 4 {
+		t.Fatal(columns, err)
 	}
 	got, err := store.QueryMinuteCoverage(code, 2025)
-	if err != nil || got == nil || *got != *checked {
-		t.Fatal("旧覆盖区间不应并入校验后的新区间", got, err)
+	if err != nil || got == nil || *got != *mark {
+		t.Fatal(got, err)
 	}
 }

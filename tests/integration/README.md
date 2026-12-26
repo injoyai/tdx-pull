@@ -9,6 +9,7 @@
 | [adjusted_export_test.go](adjusted_export_test.go) | 指数前后复权、均价与 CSV 导出的成交量单位 |
 | [consistency_test.go](consistency_test.go) | 证券代码、复权、交易日历、成交额缺失值、港股基金存储与跨午夜分钟聚合 |
 | [minute_sync_test.go](minute_sync_test.go) | 对比全量、增量和历史回补，重开 SQLite 后核对每根分钟线及年度覆盖 |
+| [finance_history_test.go](finance_history_test.go) | 本地 ZIP 读取、财报版本、每日估值、增量与回补、失败隔离及重试 |
 
 [internal/testutil](../../internal/testutil/store.go) 提供与根包测试共用的内存存储替身。元数据获取和显式保存的独立测试见 [metadata_test.go](../../metadata_test.go) 与 [storage/sqlite/metadata_test.go](../../storage/sqlite/metadata_test.go)。
 

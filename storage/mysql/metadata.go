@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"github.com/injoyai/tdx/v2/protocol"
 )
 
-// 分块处理大范围股本快照，所有批次共用同一个事务和读取视图。
+// 分块处理大范围元数据快照，所有批次共用同一个事务和读取视图。
 func eachScope(keys []string, fn func(string, []any) error) error {
 	for chunk := range slices.Chunk(keys, batchSize) {
 		args := make([]any, len(chunk))
@@ -193,6 +194,76 @@ func (s *Store) LoadGbbq(ctx context.Context, codes []string) (model.GbbqSnapsho
 	})
 	if err != nil {
 		return model.GbbqSnapshot{}, err
+	}
+	return out, nil
+}
+
+func (s *Store) ReplaceFinance(ctx context.Context, snap model.FinanceSnapshot) error {
+	if err := snap.Validate(); err != nil {
+		return err
+	}
+	payload := make(map[string][]byte, len(snap.Codes))
+	for _, code := range snap.Codes {
+		data, err := json.Marshal(snap.Rows[code])
+		if err != nil {
+			return err
+		}
+		payload[code] = data
+	}
+	return s.write(ctx, model.Code{Code: "finance"}, 0, func(tx *sql.Tx) error {
+		if err := eachScope(snap.Codes, func(list string, args []any) error {
+			_, err := tx.ExecContext(ctx, "DELETE FROM `finance` WHERE code IN "+list, args...)
+			return err
+		}); err != nil {
+			return err
+		}
+		err := insert(ctx, tx, "INSERT INTO `finance`(code,payload) VALUES ", "(?,?)", snap.Codes, func(a []any, code string) []any {
+			return append(a, code, payload[code])
+		})
+		if err != nil {
+			return err
+		}
+		return refresh(ctx, tx, refreshKeys("finance:", snap.Codes), snap.FetchedAt)
+	})
+}
+
+func (s *Store) LoadFinance(ctx context.Context, codes []string) (model.FinanceSnapshot, error) {
+	out := model.FinanceSnapshot{Codes: slices.Clone(codes), Rows: make(map[string]model.FinanceInfo, len(codes))}
+	if err := out.ValidateScope(); err != nil {
+		return model.FinanceSnapshot{}, err
+	}
+	err := s.transaction(ctx, true, func(tx *sql.Tx) error {
+		err := eachScope(codes, func(list string, args []any) error {
+			rows, err := tx.QueryContext(ctx, "SELECT code,payload FROM `finance` WHERE code IN "+list, args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var code string
+				var data []byte
+				var info model.FinanceInfo
+				if err := rows.Scan(&code, &data); err != nil {
+					return err
+				}
+				if err := json.Unmarshal(data, &info); err != nil {
+					return err
+				}
+				out.Rows[code] = info
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			return err
+		}
+		out.FetchedAt, err = oldest(ctx, tx, refreshKeys("finance:", codes))
+		return err
+	})
+	if err != nil {
+		return model.FinanceSnapshot{}, err
+	}
+	if err := out.ValidateScope(); err != nil {
+		return model.FinanceSnapshot{}, err
 	}
 	return out, nil
 }

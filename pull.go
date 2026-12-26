@@ -86,27 +86,8 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 		if err != nil || end.Year() < 1 || end.AddDate(0, 0, 1).Year() > 9999 {
 			return nil, fmt.Errorf("pull: 无效结束日期 %q，须为 YYYYMMDD 且次日可表示", cfg.EndAt)
 		}
-		if cfg.StartAt == "" {
-			start = end.AddDate(-2, 0, 0)
-		}
 		if start.Year() < 1 || start.After(end) {
 			return nil, fmt.Errorf("pull: 回补起始日期无效或晚于结束日期")
-		}
-		if _, ok := cfg.Store.(storage.DayRangeStore); day && !ok {
-			return nil, fmt.Errorf("pull: 日线回补需要存储实现 storage.DayRangeStore")
-		}
-	}
-	if cfg.WriteMode != Merge && cfg.WriteMode != InsertOnly {
-		return nil, fmt.Errorf("pull: 无效 WriteMode %d", cfg.WriteMode)
-	}
-	if day && end.IsZero() && cfg.WriteMode == InsertOnly {
-		if _, ok := cfg.Store.(storage.DayTailStore); !ok {
-			return nil, fmt.Errorf("pull: 日线增量 InsertOnly 需要存储实现 storage.DayTailStore")
-		}
-	}
-	if minute && (!end.IsZero() || cfg.WriteMode == InsertOnly) {
-		if _, ok := cfg.Store.(storage.MinuteRangeStore); !ok {
-			return nil, fmt.Errorf("pull: 分钟回补或 InsertOnly 需要存储实现 storage.MinuteRangeStore")
 		}
 	}
 	// 固定配置快照；连接源等依赖仍由调用方持有，不复制其内部状态。
@@ -201,19 +182,10 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 			units = append(units, u)
 		}
 	}
-	if len(units) == 0 {
-		return nil, fmt.Errorf("pull: 未注册任何市场 Unit")
-	}
 	store := cfg.Store
 
 	if store.Identity() == "" {
 		return nil, fmt.Errorf("pull: Store.Identity 不能为空")
-	}
-
-	// 起始日期：未设置时默认最近两年（首拉全量的最早日期）
-	if cfg.StartAt == "" && end.IsZero() {
-		now := time.Now().In(protocol.Location())
-		start = time.Date(now.Year()-2, now.Month(), now.Day(), 0, 0, 0, 0, protocol.Location())
 	}
 
 	service := &Service{
@@ -229,14 +201,16 @@ func NewContext(ctx context.Context, cfg *Config) (*Service, error) {
 		end:        end,
 		overrides:  overrides,
 	}
-	for _, u := range units {
-		if !end.IsZero() || cfg.WriteMode == InsertOnly {
-			switch u.(type) {
-			case *stdUnit, *exUnit:
-			default:
-				return nil, fmt.Errorf("pull: 自定义 Unit %s 不支持 EndAt 或 InsertOnly", u.Name())
-			}
+	// 仅提供行情存储时仍在构造阶段报告配置错误。财务同步可独立于行情执行。
+	if _, ok := store.(storage.FinanceStore); !ok {
+		if err := service.checkBarUpdate(); err != nil {
+			return nil, err
 		}
+	} else if len(overrides) == 0 {
+		// 财务自动发现只用 ListCodes。已注册行情单元的调度由行情更新入口检查。
+		return service, nil
+	}
+	for _, u := range units {
 		schedule, err := service.schedule(u)
 		if err != nil {
 			return nil, err
@@ -272,7 +246,7 @@ func (s *Service) Config() Config {
 	return c
 }
 
-// Start 返回起始日期。
+// Start 返回配置的起始日期。零值表示不限制历史年限。
 func (s *Service) Start() time.Time { return s.start }
 
 // Pool 返回标准行情(7709)连接池；未配置返回 nil。
@@ -328,6 +302,11 @@ func (s *Service) UpdateContext(ctx context.Context, must ...bool) error {
 // UpdateWithOptions performs a bounded synchronization with independent early
 // execution and recheck controls. Context cancellation also applies while queued.
 func (s *Service) UpdateWithOptions(ctx context.Context, options UpdateOptions) error {
+	return s.withUpdate(ctx, func() error { return s.updateWithOptions(time.Now(), options) })
+}
+
+// 行情和财务历史共享服务的取消上下文和串行进度回调。
+func (s *Service) withUpdate(ctx context.Context, run func() error) error {
 	if ctx == nil {
 		return fmt.Errorf("pull: nil context")
 	}
@@ -350,11 +329,36 @@ func (s *Service) UpdateWithOptions(ctx context.Context, options UpdateOptions) 
 	s.ctx = ctx
 	s.contextMu.Unlock()
 	defer func() { s.contextMu.Lock(); s.ctx = nil; s.contextMu.Unlock() }()
-	return s.updateWithOptions(time.Now(), options)
+	return run()
+}
+
+func (s *Service) checkBarUpdate() error {
+	if len(s.units) == 0 {
+		return fmt.Errorf("pull: 未注册任何市场 Unit")
+	}
+	if !s.end.IsZero() {
+		if _, ok := s.store.(storage.DayRangeStore); s.day && !ok {
+			return fmt.Errorf("pull: 日线回补需要存储实现 storage.DayRangeStore")
+		}
+		if _, ok := s.store.(storage.MinuteRangeStore); s.minute && !ok {
+			return fmt.Errorf("pull: 分钟回补需要存储实现 storage.MinuteRangeStore")
+		}
+		for _, u := range s.units {
+			switch u.(type) {
+			case *stdUnit, *exUnit:
+			default:
+				return fmt.Errorf("pull: 自定义 Unit %s 不支持 EndAt", u.Name())
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Service) updateWithOptions(now time.Time, options UpdateOptions) error {
 	if err := s.checkOpen(); err != nil {
+		return err
+	}
+	if err := s.checkBarUpdate(); err != nil {
 		return err
 	}
 	s.discoveryMu.Lock()
@@ -540,16 +544,17 @@ func (s *Service) updateKey(prefix string) string {
 	sort.Strings(units)
 	// 配置仅含 JSON 支持的标量、切片和 map。
 	data, _ := json.Marshal(struct {
-		Dir, StartAt    string
-		EndAt           string    `json:",omitempty"`
-		WriteMode       WriteMode `json:",omitempty"`
+		Dir string
+		// 无起点的任务不复用旧版有限范围的完成标记。
+		StartAt         string `json:",omitempty"`
+		EndAt           string `json:",omitempty"`
 		Day, Minute     bool
 		MinuteRules     map[string]string `json:",omitempty"`
 		Codes, Units    []string
 		UniverseVersion string                         `json:",omitempty"`
 		Schedules       map[protocol.MarketID]Schedule `json:",omitempty"`
 		Identities      map[string]string              `json:",omitempty"`
-	}{s.store.Identity(), s.cfg.StartAt, s.cfg.EndAt, s.cfg.WriteMode, s.day, s.minute, minuteRules, codes, units, s.cfg.UniverseVersion, schedules, identities})
+	}{s.store.Identity(), s.cfg.StartAt, s.cfg.EndAt, s.day, s.minute, minuteRules, codes, units, s.cfg.UniverseVersion, schedules, identities})
 	return fmt.Sprintf("%s:%x", prefix, sha256.Sum256(data))
 }
 
@@ -561,107 +566,107 @@ func (s *Service) updateUnit(u Unit) error {
 	if err != nil {
 		return err
 	}
-	if err := s.Context().Err(); err != nil {
+	ctx := s.Context()
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if len(codes) == 0 {
 		return errEmptyUniverse
 	}
-	var tasks sync.WaitGroup
-	limit := make(chan struct{}, max(1, s.goro))
-	var succCount int64
+	stage := StageDay
+	if !s.day {
+		stage = StageMinute
+	}
+	pending := make([]Event, len(codes))
+	for j, code := range codes {
+		pending[j] = Event{Market: u.Name(), Code: code, Stage: stage, Total: len(codes)}
+	}
 	var mu sync.Mutex
 	var firstFail error
-	var completed int
-	for _, code := range codes {
-		if err := s.Context().Err(); err != nil {
-			tasks.Wait()
+	var completed, failed int
+	// 每个阶段只发送一次终态。日线成功后即使分钟需要排队，也不再执行日线。
+	finish := func(e Event) (runMinute bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		e.Completed = completed
+		e.Status, e.Reason = stageStatus(e.Result, e.Err)
+		s.emit(e)
+		if e.Stage == StageDay && s.minute {
+			if e.Err == nil {
+				return true
+			}
+			s.emit(Event{Market: e.Market, Code: e.Code, Stage: StageMinute, Status: StatusSkipped,
+				Reason: SkipDayFailed, Completed: completed, Total: len(codes)})
+		}
+		if e.Err != nil {
+			failed++
+			if firstFail == nil {
+				firstFail = e.Err
+			}
+		}
+		completed++
+		if callback := s.cfg.OnProgress; callback != nil {
+			callback(Progress{Market: e.Market, Code: e.Code, Completed: completed, Total: len(codes), Err: e.Err})
+		}
+		return false
+	}
+
+	limit := make(chan struct{}, max(1, s.goro))
+	for len(pending) > 0 {
+		var tasks sync.WaitGroup
+	dispatch:
+		for j := range pending {
+			if ctx.Err() != nil {
+				break
+			}
+			select {
+			case limit <- struct{}{}:
+			case <-ctx.Done():
+				break dispatch
+			}
+			tasks.Go(func() {
+				defer func() { <-limit }()
+				e := &pending[j]
+				for {
+					if s.retryStage(ctx, u, e) {
+						return
+					}
+					if !finish(*e) {
+						e.Stage = ""
+						return
+					}
+					*e = Event{Market: e.Market, Code: e.Code, Stage: StageMinute, Total: len(codes)}
+				}
+			})
+		}
+		tasks.Wait()
+
+		// 整轮结束后按原顺序收集待重试项。每轮共用一次退避，不占用并发名额。
+		next := pending[:0]
+		var attempts int
+		for _, e := range pending {
+			if e.Stage != "" && e.Attempts > 0 {
+				next = append(next, e)
+				attempts = max(attempts, e.Attempts)
+			}
+		}
+		pending = next
+		if len(pending) == 0 {
+			break
+		}
+		if err := s.retryWait(ctx, attempts-1); err != nil {
+			for _, e := range pending {
+				e.Err = err
+				finish(e)
+			}
 			return err
 		}
-		select {
-		case limit <- struct{}{}:
-		case <-s.Context().Done():
-			tasks.Wait()
-			return s.Context().Err()
-		}
-		code := code
-		tasks.Add(1)
-		go func() {
-			defer tasks.Done()
-			defer func() { <-limit }()
-			fetchWithRetry := func(stage Stage, fetch func(*Service, model.Code) error) (err error) {
-				var result FetchResult
-				var attempts int
-				defer func() {
-					status, reason := stageStatus(result, err)
-					mu.Lock()
-					defer mu.Unlock()
-					s.emit(Event{Market: u.Name(), Code: code, Stage: stage, Status: status,
-						Reason: reason, Completed: completed, Total: len(codes), Attempts: attempts, Result: result, Err: err})
-				}()
-				for attempt := 0; attempt < s.retry; attempt++ {
-					if err = s.Context().Err(); err != nil {
-						return err
-					}
-					attempts++
-					if unit, ok := u.(ResultUnit); ok {
-						if stage == StageDay {
-							result, err = unit.FetchDayResult(s, code)
-						} else {
-							result, err = unit.FetchMinuteResult(s, code)
-						}
-					} else {
-						err = fetch(s, code)
-					}
-					if err == nil {
-						err = s.Context().Err()
-					}
-					if err == nil {
-						return nil
-					}
-					conflict := (stage == StageDay && (errors.Is(err, storage.ErrDayTailChanged) || errors.Is(err, storage.ErrDayRangeChanged))) ||
-						(stage == StageMinute && (errors.Is(err, storage.ErrMinuteRangeChanged) || errors.Is(err, errMinuteRulesChanged)))
-					if (!conflict && !retryable(err)) || attempt+1 == s.retry {
-						return err
-					}
-					if waitErr := s.retryWait(s.Context(), attempt); waitErr != nil {
-						return waitErr
-					}
-				}
-				return err
-			}
-			var err error
-			if s.day {
-				err = fetchWithRetry(StageDay, u.FetchDay)
-			}
-			if err == nil && s.minute {
-				err = fetchWithRetry(StageMinute, u.FetchMinute)
-			} else if err != nil && s.minute {
-				mu.Lock()
-				s.emit(Event{Market: u.Name(), Code: code, Stage: StageMinute, Status: StatusSkipped,
-					Reason: SkipDayFailed, Completed: completed, Total: len(codes)})
-				mu.Unlock()
-			}
-			if err == nil {
-				atomic.AddInt64(&succCount, 1)
-			}
-			mu.Lock()
-			if firstFail == nil && err != nil {
-				firstFail = err
-			}
-			completed++
-			if callback := s.cfg.OnProgress; callback != nil {
-				callback(Progress{Market: u.Name(), Code: code, Completed: completed, Total: len(codes), Err: err})
-			}
-			mu.Unlock()
-		}()
 	}
-	tasks.Wait()
-	if n := atomic.LoadInt64(&succCount); n < int64(len(codes)) {
+	if firstFail != nil {
 		return fmt.Errorf("pull: 市场 %s 拉取不完整（成功 %d/%d），首个错误: %w",
-			u.Name(), n, len(codes), firstFail)
+			u.Name(), len(codes)-failed, len(codes), firstFail)
 	}
-	return nil
+	return ctx.Err()
 }
 
 // codes 获取市场代码列表；Config.Codes 指定时优先使用（已按市场分组）。

@@ -34,7 +34,7 @@ func syncExample(ctx context.Context, pool tdx.ClientPool[tdx.StClient]) error {
 
 ## 行情分表
 
-`mysql.New(dsn)` 连接指定数据库并初始化九张公共表。第一次写入非空行情时才创建对应的行情表。查询和空批次不建表。日线按市场和品类分表，分钟再按源时间中的四位年份分表。
+`mysql.New(dsn)` 连接指定数据库并初始化公共表。第一次写入非空行情时才创建对应的行情表。查询和空批次不建表。日线按市场和品类分表，分钟再按源时间中的四位年份分表。
 
 | 市场和品类 | 日线 | 2026 年分钟 |
 | --- | --- | --- |
@@ -58,16 +58,17 @@ func syncExample(ctx context.Context, pool tdx.ClientPool[tdx.StClient]) error {
 
 | 表 | 保存内容 |
 | --- | --- |
-| `codes`、`gbbq`、`refresh` | 证券代码、股本事件和刷新时间 |
+| `codes`、`gbbq`、`finance`、`refresh` | 证券代码、股本事件、最新基本面和刷新时间 |
+| `finance_report`、`finance_day` | [历史财报版本和每日指标](../../docs/storage.md#历史基本面) |
 | `calendar`、`workday` | 日历来源、覆盖区间和交易日 |
-| `coverage`、`scan` | 按证券和源年份保存的分钟覆盖、分笔核验和空扫描 |
+| `coverage`、`scan` | 按证券和源年份保存的分钟覆盖范围、是否启用补线和空扫描 |
 | `progress`、`locks` | 更新进度、市场定义指纹和事务锁定行 |
 
 使用 InnoDB 和 utf8mb4。打开数据库时检查公共表，首次读写已有行情表时检查该表。引擎、必需字段的类型和可空性、文本字符集或唯一键不符合要求时会报错。检查结果在当前 Store 中缓存，外部调整表结构后请重新打开 Store。
 
 建表独立于写事务，回滚后可能保留空表。不会自动迁移旧表或修改已有表结构。需要其他表结构或分表策略时，由应用实现 [storage.BarStore](../README.md)，并用 [storagetest](../storagetest/README.md) 验证。
 
-元数据由应用显式保存。获取快照后调用 `ReplaceCodes`、`ReplaceGbbq` 或 `SaveWorkdays`。读取使用 `LoadCodes`、`LoadGbbq`、`LoadWorkdays`，参数及替换范围与 SQLite 一致。三个读取方法均使用同一事务内的数据及刷新状态。有效空快照会清除指定范围内的旧记录。
+元数据由应用显式保存。获取快照后调用 `ReplaceCodes`、`ReplaceGbbq`、`ReplaceFinance` 或 `SaveWorkdays`。读取使用 `LoadCodes`、`LoadGbbq`、`LoadFinance`、`LoadWorkdays`，参数及替换范围与 SQLite 一致。各读取方法均使用同一事务内的数据及刷新状态。代码和股本事件的有效空快照会清除指定范围内的旧记录。基本面按证券替换，每只证券必须有一条有效记录。
 
 ## 隔离验证
 

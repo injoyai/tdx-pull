@@ -11,9 +11,11 @@
 | Open(filename) | 创建父目录，打开 SameMapper、单连接的原生引擎 |
 | NewMetadata(db) | 在外部 SQLite 引擎上提供元数据读写方法，不接管引擎 |
 
-元数据通过应用显式调用 ReplaceCodes、ReplaceGbbq、SaveWorkdays 保存，`pull.Service` 的 `Fetch*` 方法 不调用这些方法。合并后端的元数据位于 metadata.db；行情继续按证券／年份分文件，updated.db 保存任务状态，minute-scans.db 保存空扫描记录，默认最多缓存 32 个空闲行情引擎。NewPull 可调整缓存上限，使用中引擎不淘汰。
+`New(dir)` 返回的合并后端支持 [FinanceStore](../../docs/storage.md#历史基本面)。历史财报和每日指标保存在 metadata.db 的 `finance_report`、`finance_day` 表，与最新快照分开。
 
-新日线只有 Time、OHLC、Volume、Amount；旧库额外列不自动删除。分钟行情与覆盖状态、元数据与刷新状态均原子提交。部分批次、刷新状态或取消失败不能留下半次提交。代码快照仅替换明确交易所，股本快照仅替换明确证券。日历区分市场和来源，保存时修正扫描范围并合并相容覆盖区间。
+元数据通过应用显式调用 ReplaceCodes、ReplaceGbbq、ReplaceFinance、SaveWorkdays 保存，`pull.Service` 的 `Fetch*` 方法 不调用这些方法。合并后端的元数据位于 metadata.db；行情继续按证券／年份分文件，updated.db 保存任务状态，minute-scans.db 保存空扫描记录，默认最多缓存 32 个空闲行情引擎。NewPull 可调整缓存上限，使用中引擎不淘汰。
+
+新日线只有 Time、OHLC、Volume、Amount；旧库额外列不自动删除。分钟行情与覆盖状态、元数据与刷新状态均原子提交。部分批次、刷新状态或取消失败不能留下半次提交。代码快照仅替换明确交易所，股本和基本面快照仅替换指定证券。基本面每只证券必须有一条记录，通过 LoadFinance 读取。日历区分市场和来源，保存时修正扫描范围并合并相容覆盖区间。
 
 Amount 为可空金额：nil 写入原列的 SQL NULL，非 nil 的 0 保持真实零。已有 Amount 列继续使用，历史零值不自动改成 NULL，旧额外状态列不映射、不删除。不会批量改写既有行情数据。
 

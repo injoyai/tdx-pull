@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,71 @@ func (c *minuteMiddlewareClient) GetHistoryTradeDay(date, code string) (*tdx.Tra
 	})(day)
 }
 
+type scanMinuteClient struct {
+	minuteMiddlewareClient
+	rows []tdx.Kline
+}
+
+func (c *scanMinuteClient) GetKlineMinuteUntil(_ string, stop func(tdx.Kline) bool) (*tdx.KlineResp, error) {
+	rows := c.rows
+	for j := len(rows) - 1; j >= 0; j-- {
+		if stop(rows[j]) {
+			rows = rows[j:]
+			break
+		}
+	}
+	return &tdx.KlineResp{List: rows, Count: len(rows)}, nil
+}
+
+func TestMinuteStepsOnlyProcessPendingRanges(t *testing.T) {
+	year := time.Now().In(protocol.Location()).Year()
+	older := fmt.Sprintf("%d-01-06", year-2)
+	covered := fmt.Sprintf("%d-01-06", year-1)
+	current := fmt.Sprintf("%d-01-06", year)
+	amount := 6700.0
+	c := &scanMinuteClient{rows: []tdx.Kline{
+		{Time: older + " 09:31", Open: 10, High: 12, Low: 10, Close: 11, Volume: 600, Amount: &amount},
+		{Time: covered + " 09:31", Volume: 600},
+		{Time: current + " 09:31", Volume: 600},
+		{Time: current + " 14:59", Close: 11},
+		{Time: current + " 15:00", Close: 12},
+	}}
+	c.requests = make(map[string]int)
+	var seen []string
+	observe := MinuteFunc(func(day *MinuteContext) error {
+		for _, bar := range day.Bars {
+			seen = append(seen, bar.Time)
+		}
+		return nil
+	})
+	u := stdUnit{name: protocol.MarketSZ}
+	code := model.Code{Market: u.name, Code: "sz000001"}
+	s := minuteTestService(t, Config{
+		Codes: []string{code.Key()}, Pool: fixedPool[tdx.StClient]{c},
+		MinuteSteps: map[protocol.MarketID][]MinuteStep{u.name: {SplitAuction, observe}},
+	})
+	if err := s.Bars().SaveMinuteComplete(code, year-1, fmt.Sprintf("%d-01-01 00:00", year-1),
+		[]*model.KlineMinute{{Time: covered + " 09:31", Volume: 500}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Bars().SaveMinute(code, year, "", []*model.KlineMinute{{Time: current + " 14:59", Close: 10}}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := u.FetchMinuteResult(s, code)
+	if err != nil || result.Fetched != 6 || result.Saved != 4 || result.LatestTime != current+" 15:00" {
+		t.Fatal(result, err, c.requests)
+	}
+	if len(c.requests) != 1 || c.requests[strings.ReplaceAll(older, "-", "")] != 1 ||
+		!slices.Equal(seen, []string{older + " 09:30", older + " 09:31", current + " 14:59", current + " 15:00"}) {
+		t.Fatal(c.requests, seen)
+	}
+	rows, err := s.Bars().QueryMinute(code, "", "")
+	if err != nil || len(rows) != 5 || rows[0].Volume != 100 || rows[1].Volume != 500 ||
+		rows[2].Volume != 500 || rows[3].Close != 11 || rows[4].Close != 12 {
+		t.Fatal(rows, err)
+	}
+}
+
 func TestMinuteMiddlewareSharedTrades(t *testing.T) {
 	c := &minuteMiddlewareClient{requests: map[string]int{}}
 	s := minuteTestService(t, Config{
@@ -86,11 +152,11 @@ func TestMinuteMiddlewareSharedTrades(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.requests) != 2 || c.requests["20250106"] != 1 || c.requests["20250107"] != 1 {
+	if len(c.requests) != 3 || c.requests["20250106"] != 1 || c.requests["20250107"] != 1 || c.requests["20250108"] != 1 {
 		t.Fatal(c.requests)
 	}
 	rows, err := s.Bars().QueryMinute(code, "", "")
-	if err != nil || len(rows) != 482 || result.Fetched != 2 || result.Saved != 482 {
+	if err != nil || len(rows) != 3*241 || result.Fetched != 2 || result.Saved != 3*241 {
 		t.Fatal(len(rows), result, err)
 	}
 	if rows[0].Time != "2025-01-06 09:30" || rows[0].Volume != 100 || rows[0].Source != "" ||
@@ -176,7 +242,7 @@ func TestMinuteRegistrationChangeRetry(t *testing.T) {
 				return
 			}
 			// 第二次必须按新规则重新选择补线路径，不能重用第一次未拆分的结果。
-			if err != nil || c.minuteCalls != 2 || event.Attempts != 2 || len(rows) != 482 || rows[0].Time != "2025-01-06 09:30" {
+			if err != nil || c.minuteCalls != 2 || event.Attempts != 2 || len(rows) != 3*241 || rows[0].Time != "2025-01-06 09:30" {
 				t.Fatal(err, c.minuteCalls, event, len(rows))
 			}
 		})
@@ -208,7 +274,7 @@ func TestMinuteRegistrationFallbackSnapshot(t *testing.T) {
 	u := stdUnit{name: protocol.MarketSZ}
 	code := model.Code{Market: u.name, Code: "sz000001"}
 	result, err := u.FetchMinuteResult(s, code)
-	if err != nil || result.Saved != 482 || len(dates) != 2 || dates[0] != "2025-01-06" || dates[1] != "2025-01-07" {
+	if err != nil || result.Saved != 3*241 || len(dates) != 3 || dates[0] != "2025-01-06" || dates[1] != "2025-01-07" || dates[2] != "2025-01-08" {
 		t.Fatal(result, dates, err)
 	}
 	i, err := code.Instrument()
@@ -291,7 +357,7 @@ func TestUpdateScopesMinuteMiddlewares(t *testing.T) {
 	update(2)
 	update(2)
 	rows, err = s.Bars().QueryMinute(code, "", "")
-	if err != nil || len(rows) != 482 || rows[0].Time != "2025-01-06 09:30" || c.requests["20250106"] != 1 || c.requests["20250107"] != 1 {
+	if err != nil || len(rows) != 3*241 || rows[0].Time != "2025-01-06 09:30" || c.requests["20250106"] != 1 || c.requests["20250107"] != 1 {
 		t.Fatal(len(rows), c.requests, err)
 	}
 	if mark, err := s.Bars().QueryMinuteCoverage(code, 2025); err != nil || mark == nil || !mark.TradeFallback {

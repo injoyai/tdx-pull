@@ -39,7 +39,7 @@ func pullMinutesResult(s *Service, code model.Code, now time.Time,
 		return FetchResult{Known: true}, err
 	}
 	rules, _ := i.Rules()
-	return pullMinuteBatch(s, code, now, s.minutePlan(i, rules), func(from string, _ map[string]struct{}) ([]*model.KlineMinute, error) {
+	return pullMinuteBatch(s, code, now, s.minutePlan(i, rules), func(from string, _ map[string]struct{}, _ minutePlan) ([]*model.KlineMinute, error) {
 		return fetch(from)
 	}, supplement)
 }

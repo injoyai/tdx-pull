@@ -2,7 +2,6 @@ package mysql
 
 import (
 	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
@@ -65,16 +64,16 @@ func (s *Store) missingTable(table string, err error) bool {
 }
 
 // 跨年及开区间查询只读取现存年表。每次重新发现，避免漏掉其他进程的新表。
-func minuteTables(tx *sql.Tx, prefix, start, end string) ([]string, error) {
+func minuteYears(db reader, prefix, start, end string) ([]int, error) {
 	base := prefix + "_minute_"
 	pattern := strings.ReplaceAll(base, "_", "!_") + "____"
-	rows, err := tx.Query(`SELECT table_name FROM information_schema.tables
+	rows, err := db.Query(`SELECT table_name FROM information_schema.tables
  WHERE table_schema=DATABASE() AND table_name LIKE ? ESCAPE '!'`, pattern)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var names []string
+	var years []int
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
@@ -88,8 +87,8 @@ func minuteTables(tx *sql.Tx, prefix, start, end string) ([]string, error) {
 		if err != nil || year < 1 || name != minuteTable(prefix, year) {
 			continue
 		}
-		names = append(names, name)
+		years = append(years, year)
 	}
-	slices.Sort(names)
-	return names, rows.Err()
+	slices.Sort(years)
+	return years, rows.Err()
 }

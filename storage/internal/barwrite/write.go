@@ -1,4 +1,4 @@
-// Package barwrite 保存与数据库无关的尾部替换、快照比较和分钟核验规则。
+// Package barwrite 保存与数据库无关的尾部替换、快照比较和分钟覆盖规则。
 package barwrite
 
 import (
@@ -104,7 +104,7 @@ func ValidateMinutes(year int, b storage.MinuteRange, check bool) error {
 			if v.From == "" || v.Through <= v.From || check && (v.From < b.From || v.Through > b.Before) {
 				return errors.New("storage: 无效分笔覆盖范围")
 			}
-		} else if v.Through != "" || v.IntradayVolumeChecked || check && (v.From != b.From || b.Before != next) {
+		} else if v.Through != "" || check && (v.From != b.From || b.Before != next) {
 			return errors.New("storage: 无效原生扫描标记")
 		}
 	}
@@ -148,7 +148,7 @@ func Changes(b storage.MinuteRange) (from string, exclusive, onlyAdd bool, rows 
 }
 
 // Reconcile 在写事务内核对快照，返回写入后的覆盖状态。read 的区间为左闭右开。
-// 普通删尾没有调用方快照，只回读与已核验区间重叠的部分。
+// 普通删尾没有调用方快照，只回读与已覆盖区间重叠的部分。
 func Reconcile(old *model.MinuteCoverage, b storage.MinuteRange, read func(from, before string) ([]*model.KlineMinute, error)) (*model.MinuteCoverage, error) {
 	if b.Before != "" {
 		if (old == nil) != (b.PreviousCoverage == nil) || old != nil && *old != *b.PreviousCoverage {
@@ -176,7 +176,7 @@ func nextCoverage(old *model.MinuteCoverage, b storage.MinuteRange) *model.Minut
 	if old == nil {
 		return v
 	}
-	// SaveMinute 允许在删尾边界之前补入缺失记录，它同样会改变核验结果。
+	// SaveMinute 允许在删尾边界之前补入缺失记录，这也会影响覆盖范围。
 	affected := b.From
 	if old.TradeFallback {
 		for _, k := range b.Rows {
@@ -188,7 +188,7 @@ func nextCoverage(old *model.MinuteCoverage, b storage.MinuteRange) *model.Minut
 			return old
 		}
 		kept := *old
-		// 任何新增、删除或改值都使该时刻起的分笔核验失效。
+		// 任何新增、删除或改值都使该时刻起的补线覆盖失效。
 		incoming := make(map[string]*model.KlineMinute)
 		for _, row := range b.Rows {
 			if row.Time >= old.From && row.Time < old.Through {
@@ -212,7 +212,7 @@ func nextCoverage(old *model.MinuteCoverage, b storage.MinuteRange) *model.Minut
 		}
 		return &kept
 	}
-	if old.TradeFallback != v.TradeFallback || old.IntradayVolumeChecked != v.IntradayVolumeChecked {
+	if old.TradeFallback != v.TradeFallback {
 		return v
 	}
 	next := *v

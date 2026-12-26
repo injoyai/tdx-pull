@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/injoyai/tdx-pull/model"
+	"github.com/injoyai/tdx-pull/storage/internal/financetest"
 	"github.com/injoyai/tdx/v2/protocol"
 )
 
@@ -130,4 +131,14 @@ func TestCalendar(t *testing.T) {
 	if !reflect.DeepEqual(after, got) {
 		t.Fatal("日历未回滚")
 	}
+}
+
+func TestFinanceSnapshots(t *testing.T) {
+	s, _ := testStore(t)
+	financetest.Run(t, s, func() { failInsert(t, s, "refresh") })
+}
+
+func TestFinanceHistory(t *testing.T) {
+	s, _ := testStore(t)
+	financetest.History(t, s, func() { failInsert(t, s, "refresh") })
 }

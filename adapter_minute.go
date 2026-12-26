@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,14 +27,59 @@ type minuteTarget struct {
 	previous   []*model.KlineMinute
 }
 
+// 先按实际存量确定待检查的年份，之后才能复用空扫描。期间可能有其他任务回补了更早的年份。
+func (b Bars) firstMinuteYear(code model.Code, first int) (int, error) {
+	if err := b.service.checkOpen(); err != nil {
+		return 0, err
+	}
+	if store, ok := b.service.store.(storage.MinuteYearStore); ok {
+		year, err := store.FirstMinuteYear(code)
+		if err != nil {
+			return 0, err
+		}
+		if year < 0 || year > 9999 {
+			return 0, fmt.Errorf("pull: %s 无效的最早分钟年份 %d", code.Key(), year)
+		}
+		if year != 0 {
+			first = min(first, year)
+		}
+		return first, nil
+	}
+	// 仅实现 BarStore 时逐年查末条，遇到断年再核对更早的范围。
+	for first > 1 {
+		year := first - 1
+		last, err := b.LastMinuteTime(code, year)
+		if err != nil {
+			return 0, err
+		}
+		if last != "" {
+			first--
+			continue
+		}
+		rows, err := b.QueryMinute(code, "", fmt.Sprintf("%04d-12-31 23:59", year))
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) > 0 {
+			at, err := time.Parse(protocol.TimeLayout, rows[0].Time)
+			if err != nil {
+				return 0, err
+			}
+			first = min(first, at.Year())
+		}
+		break
+	}
+	return first, nil
+}
+
 // pullMinuteBatch 对所有待补年份共用一次扫描，按年提交。
 func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan,
-	fetch func(string, map[string]struct{}) ([]*model.KlineMinute, error), supplement *minuteFallback) (result FetchResult, err error) {
+	fetch func(string, map[string]struct{}, minutePlan) ([]*model.KlineMinute, error), supplement *minuteFallback) (result FetchResult, err error) {
 	result = FetchResult{Known: true}
 	bars := s.Bars()
 	start := s.Start()
 	startValue := start.Format(protocol.TimeLayout)
-	now = now.In(start.Location())
+	now = now.In(protocol.Location())
 	i, err := code.Instrument()
 	if err != nil {
 		return result, err
@@ -43,7 +89,6 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 		return result, fmt.Errorf("pull: %s 缺少品种规则", code.Key())
 	}
 	bounded := !s.end.IsZero()
-	insertOnly := s.cfg.WriteMode == InsertOnly
 	if !rules.Kline(protocol.TypeKlineMinute, protocol.KlinePage).Supported &&
 		!(bounded && rules.Kline(protocol.TypeKlineMinute, protocol.KlineRange).Supported) {
 		return result, fmt.Errorf("pull: %s 不支持所请求的一分钟 K 线", i.QueryCode())
@@ -73,7 +118,7 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 	var targets []minuteTarget
 	var earliest string
 	rangeStore, _ := s.store.(storage.MinuteRangeStore)
-	replaceRange := bounded || insertOnly || (supplement == nil && rangeStore != nil)
+	replaceRange := bounded || (supplement == nil && rangeStore != nil)
 	auctionPair := rules.SupportsAuction(info.Session)
 	lastYear := max(start.Year(), now.Year())
 	var before string
@@ -89,7 +134,27 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 		// 年末夜盘可能已使用下一年的源日期，须在发起请求前一并读取快照。
 		lastYear = max(lastYear, now.Year()+1)
 	}
-	for year := start.Year(); year <= lastYear; year++ {
+	firstYear := start.Year()
+	scanEarlier := false
+	loadScan := bars.minuteScan
+	if supplement != nil {
+		loadScan = bars.fallbackScan
+	}
+	if start.IsZero() {
+		firstYear, err = bars.firstMinuteYear(code, min(historyBefore, lastYear))
+		if err != nil {
+			return result, err
+		}
+		scanEarlier = firstYear > 1
+		if scanEarlier && !bounded {
+			scan, err := loadScan(code, firstYear-1, now, true)
+			if err != nil {
+				return result, err
+			}
+			scanEarlier = scan == nil || scan.From != ""
+		}
+	}
+	for year := firstYear; year <= lastYear; year++ {
 		from := max(fmt.Sprintf("%04d-01-01 00:00", year), startValue)
 		historical := year < historyBefore
 		through := fmt.Sprintf("%04d-01-01 00:00", year+1)
@@ -107,22 +172,26 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 		if err != nil {
 			return result, err
 		}
-		tradeChecked := coverage != nil && coverage.TradeFallback && coverage.IntradayVolumeChecked
+		fallbackCovered := coverage != nil && coverage.TradeFallback
+		var scan *model.MinuteEmptyScan
 		// 显式回补不从库内最后一根续跑，也不复用年度完成或空扫描标记。
 		if !bounded && historical {
-			// 旧分笔标记仍能证明已完成原生扫描。仅在补线时要求新版整日核验，
-			// 避免关闭补线后用不完整的原生响应重写已扫描的历史年。
+			// 分笔补线覆盖也包含原生扫描，单独的原生覆盖不能跳过补线。
 			if coverage != nil && coverage.From <= from &&
 				(!coverage.TradeFallback || coverage.Through >= through) &&
-				(supplement == nil || tradeChecked) {
+				(supplement == nil || fallbackCovered) {
 				continue
 			}
-			if supplement == nil {
-				empty, err := bars.MinuteYearRecentlyEmpty(code, year, from, now)
+			scan, err = loadScan(code, year, now, start.IsZero())
+			if err != nil {
+				return result, err
+			}
+			if scan != nil && scan.From <= from {
+				last, err := bars.LastMinuteTime(code, year)
 				if err != nil {
 					return result, err
 				}
-				if empty {
+				if last < from {
 					continue
 				}
 			}
@@ -133,7 +202,7 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 			}
 			if supplement != nil {
 				// 旧标记或未完成的当年仍需补早期历史，不能只从最新一根继续。
-				if !tradeChecked || coverage.From > from {
+				if !fallbackCovered || coverage.From > from {
 					last = ""
 				} else {
 					last = min(last, coverage.Through)
@@ -143,51 +212,63 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 				from = last
 				if supplement != nil {
 					// 续跑日也可能需要分笔补线，原生扫描和补线必须使用同一个整日起点。
-					at, err := time.ParseInLocation(protocol.TimeLayout, from, start.Location())
+					at, err := time.ParseInLocation(protocol.TimeLayout, from, protocol.Location())
 					if err != nil {
 						return result, fmt.Errorf("pull: 无效分钟续跑起点 %q: %w", from, err)
 					}
-					from = minuteDay(at, start.Location()).Format(protocol.TimeLayout)
+					from = minuteDay(at, protocol.Location()).Format(protocol.TimeLayout)
 				}
 			}
 		}
-		if earliest == "" || from < earliest {
-			earliest = from
-		}
 		// 分页仍从原生首分钟续跑，存储快照要同时包含可能已拆出的竞价。
+		pageFrom := from
 		if auctionPair {
 			if date, first := strings.CutSuffix(from, " "+fallbackMinutes[1]); first {
 				from = date + " " + fallbackMinutes[0]
 			}
 		}
-		targets = append(targets, minuteTarget{year: year, from: from, historical: historical, through: through, coverage: coverage})
+		if (supplement != nil || replaceRange) && rangeStore == nil {
+			return result, fmt.Errorf("pull: 分钟范围写入需要存储实现 storage.MinuteRangeStore")
+		}
+		target := minuteTarget{year: year, from: from, historical: historical, through: through, coverage: coverage}
+		// 历史年用同一份请求前快照核对查空记录和合并分钟。
+		if (historical || supplement != nil || replaceRange) && through > from {
+			end, err := time.Parse(protocol.TimeLayout, through)
+			if err != nil {
+				return result, err
+			}
+			target.previous, err = bars.QueryMinute(code, from, end.Add(-time.Minute).Format(protocol.TimeLayout))
+			if err != nil {
+				return result, err
+			}
+		}
+		if supplement == nil && scan != nil && scan.From == from && len(target.previous) > 0 {
+			key, token, err := target.scanFingerprint(code, scan.CheckedAt)
+			if err != nil {
+				return result, err
+			}
+			stored, ok, err := s.store.LoadUpdate(key)
+			if err != nil {
+				return result, err
+			}
+			if ok && stored == token {
+				continue
+			}
+		}
+		if earliest == "" || pageFrom < earliest {
+			earliest = pageFrom
+		}
+		targets = append(targets, target)
 	}
 	if len(targets) == 0 {
 		result.SkipReason = SkipCovered
 		return result, nil
 	}
-	if supplement != nil || replaceRange {
-		if rangeStore == nil {
-			return result, fmt.Errorf("pull: 分钟范围写入需要存储实现 storage.MinuteRangeStore")
-		}
-		for i := range targets {
-			target := &targets[i]
-			if target.through <= target.from {
-				continue
-			}
-			end, err := time.Parse(protocol.TimeLayout, target.through)
-			if err != nil {
-				return result, err
-			}
-			target.previous, err = bars.QueryMinute(code, target.from, end.Add(-time.Minute).Format(protocol.TimeLayout))
-			if err != nil {
-				return result, err
-			}
-		}
-	}
 	var known map[string]struct{}
 	// 只有最早待扫日期能提前结束分页，不能因碰到新年份的数据而跳过旧年。
-	if wrap && !bounded && !targets[0].historical {
+	if scanEarlier {
+		earliest = startValue
+	} else if wrap && !bounded && !targets[0].historical {
 		rows := targets[0].previous
 		if !replaceRange {
 			rows, err = bars.QueryMinute(code, earliest, earliest[:10]+" 23:59")
@@ -202,15 +283,27 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 			}
 		}
 	}
-	ks, err := fetch(earliest, known)
+	planned := make(map[int]string, len(targets))
+	for _, target := range targets {
+		planned[target.year] = target.from
+	}
+	// 共用分页可能穿过已完成的年份和续跑起点。保留原始扫描结果，只在待写范围执行分钟步骤。
+	// 指定区间和分笔补线分别在区间查询和逐年补线时裁剪。
+	if !bounded && supplement == nil && len(plan.steps) > 0 {
+		plan.include = func(at string) bool {
+			year, _ := strconv.Atoi(at[:4]) // minuteRows 已校验源时间
+			if from, ok := planned[year]; ok {
+				return at >= from
+			}
+			return scanEarlier && year < firstYear || year > now.Year() && at >= startValue
+		}
+	}
+	ks, err := fetch(earliest, known, plan)
 	if err != nil {
 		return result, err
 	}
 	byYear := make(map[int][]*model.KlineMinute)
-	planned := make(map[int]bool, len(targets))
-	for _, target := range targets {
-		planned[target.year] = true
-	}
+	oldest := firstYear
 	for _, k := range ks {
 		if k == nil {
 			return result, fmt.Errorf("pull: nil 分钟线")
@@ -224,8 +317,9 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 		}
 		result.Fetched++
 		year := at.Year()
+		oldest = min(oldest, year)
 		// 扩展源时区未知，原生查询按实际返回年份落库。分笔补线只写入已有快照的范围。
-		if !bounded && supplement == nil && year > now.Year() && !planned[year] && k.Time >= startValue {
+		if !bounded && supplement == nil && year > now.Year() && planned[year] == "" && k.Time >= startValue {
 			from := max(fmt.Sprintf("%04d-01-01 00:00", year), startValue)
 			// 计划外的源年没有请求前快照，条件提交只能接受空范围。
 			if !replaceRange {
@@ -236,27 +330,75 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 				from = max(from, last)
 			}
 			targets = append(targets, minuteTarget{year: year, from: from, through: fmt.Sprintf("%04d-01-01 00:00", year+1)})
-			planned[year] = true
+			planned[year] = from
 		}
 		byYear[year] = append(byYear[year], k)
 		if wrap || k.Time > result.LatestTime {
 			result.LatestTime = k.Time
 		}
 	}
-	if supplement != nil {
-		// 各年份独立处理，但日线候选只请求一次。
-		loadDays := sync.OnceValues(func() ([]tdx.Kline, error) {
-			at, err := time.ParseInLocation(protocol.TimeLayout, earliest, protocol.Location())
-			if err != nil {
-				return nil, err
+	// 分笔可能补出早于原生分钟的交易日。各年共用一次日线查询。
+	var cacheFallback bool
+	loadDays := sync.OnceValues(func() ([]tdx.Kline, error) {
+		at, err := time.ParseInLocation(protocol.TimeLayout, earliest, protocol.Location())
+		if err != nil {
+			return nil, err
+		}
+		days, err := supplement.days(at)
+		if err == nil && !bounded && start.IsZero() {
+			// 当天日线不能证明历史范围已经查过。
+			today := now.Format(time.DateOnly)
+			for _, k := range days {
+				if k.Time >= earliest[:10] && k.Time < today {
+					cacheFallback = true
+					break
+				}
 			}
-			return supplement.days(at)
-		})
+		}
+		return days, err
+	})
+	if scanEarlier {
+		if supplement != nil {
+			days, err := loadDays()
+			if err != nil {
+				return result, err
+			}
+			for _, k := range days {
+				at, err := time.Parse(time.DateOnly, k.Time)
+				if err != nil {
+					return result, err
+				}
+				oldest = min(oldest, at.Year())
+			}
+		}
+		// 请求前已确认这些年份没有本地记录。提交时仍按空快照核对并发写入。
+		older := make([]minuteTarget, 0, firstYear-oldest)
+		for year := oldest; year < firstYear; year++ {
+			older = append(older, minuteTarget{year: year, historical: true,
+				from: fmt.Sprintf("%04d-01-01 00:00", year), through: fmt.Sprintf("%04d-01-01 00:00", year+1)})
+		}
+		targets = append(older, targets...)
+	}
+	// 同一证券按年提交。写入失败时停止，重试从重新读取的覆盖状态恢复。
+	commit := func(target minuteTarget, rows []*model.KlineMinute, coverage *model.MinuteCoverage) error {
+		if err := s.checkOpen(); err != nil {
+			return err
+		}
+		batch := storage.MinuteRange{
+			From: target.from, Before: target.through, Previous: target.previous,
+			PreviousCoverage: target.coverage, Rows: rows, Coverage: coverage,
+		}
+		if err := rangeStore.ReplaceMinuteRange(code, target.year, batch); err != nil {
+			return fmt.Errorf("pull: %s %d 分钟写入: %w", code.Key(), target.year, err)
+		}
+		return nil
+	}
+	if supplement != nil {
 		fallback := *supplement
-		fallback.insertOnly = insertOnly
 		fallback.refreshDays = bounded
 		fallback.days = func(time.Time) ([]tdx.Kline, error) { return loadDays() }
 		var failures []error
+		var emptyScans []string
 		for _, target := range targets {
 			var yearNative []*model.KlineMinute
 			for _, k := range byYear[target.year] {
@@ -266,33 +408,41 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 			}
 			fill, err := fallback.fill(code, target.from, target.through, target.previous, yearNative, target.coverage)
 			result.Fetched += fill.extra
-			batch := storage.MinuteRange{
-				From: target.from, Before: target.through, Previous: target.previous,
-				Rows: fill.rows, PreviousCoverage: target.coverage,
-			}
+			var coverage *model.MinuteCoverage
 			if err != nil {
 				failures = append(failures, err)
 			} else if fill.through > target.from {
-				batch.Coverage = &model.MinuteCoverage{
-					From: target.from, Through: fill.through, TradeFallback: true, IntradayVolumeChecked: true,
+				coverage = &model.MinuteCoverage{
+					From: target.from, Through: fill.through, TradeFallback: true,
 				}
 			}
-			if len(batch.Rows) == 0 {
+			if len(fill.rows) == 0 {
+				if cacheFallback && target.historical && len(yearNative) == 0 && len(target.previous) == 0 {
+					emptyScans = append(emptyScans, fallbackScanKey(code, target.year, target.from))
+				}
 				continue
 			}
-			if err := s.checkOpen(); err != nil {
+			if err := commit(target, fill.rows, coverage); err != nil {
 				return result, errors.Join(append(failures, err)...)
 			}
-			if err := rangeStore.ReplaceMinuteRange(code, target.year, batch); err != nil {
-				failures = append(failures, fmt.Errorf("pull: %s %d 分钟写入: %w", code.Key(), target.year, err))
-				continue
+			result.countMinutes(target.previous, fill.rows)
+			result.Saved += len(fill.rows)
+		}
+		if len(failures) > 0 {
+			return result, errors.Join(failures...)
+		}
+		if scanEarlier && cacheFallback && oldest > 1 {
+			emptyScans = append(emptyScans, fallbackScanKey(code, oldest-1, ""))
+		}
+		for _, key := range emptyScans {
+			if err := s.checkOpen(); err != nil {
+				return result, err
 			}
-			result.countMinutes(batch.Previous, batch.Rows, insertOnly)
-			if !insertOnly {
-				result.Saved += len(batch.Rows)
+			if err := s.store.SaveUpdate(key, now.Unix()); err != nil {
+				return result, err
 			}
 		}
-		return result, errors.Join(failures...)
+		return result, nil
 	}
 	// 补线使用整轮快照。普通查询中途追加步骤时，丢弃旧批次后重新选择路径。
 	if s.minutePlan(i, rules).revision != plan.revision {
@@ -313,20 +463,29 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 				if err := bars.SaveMinuteEmptyScan(code, target.year, target.from, now); err != nil {
 					return result, err
 				}
+				if len(target.previous) > 0 {
+					key, token, err := target.scanFingerprint(code, now.Unix())
+					if err != nil {
+						return result, err
+					}
+					if err := s.store.SaveUpdate(key, token); err != nil {
+						return result, err
+					}
+				}
 			}
 			continue
 		}
 		complete := false
 		writeFrom := firstMinuteTime(out)
-		// 仅提供 BarStore 的后端由调用方串行写入，提交前回读以区分新增与更正。
-		if !replaceRange {
+		// 仅提供 BarStore 的后端由调用方串行写入。历史年已在请求前读取。
+		if !replaceRange && !target.historical {
 			target.previous, err = bars.QueryMinute(code, target.from, fmt.Sprintf("%04d-12-31 23:59", target.year))
 			if err != nil {
 				return result, err
 			}
 		}
 		if replaceRange || target.historical || wrap || (auctionPair && strings.HasSuffix(target.from, " "+fallbackMinutes[0])) {
-			out, complete, err = mergeNativeMinutes(target.previous, out, replaceRange, insertOnly, rules, info.Session)
+			out, complete, err = mergeNativeMinutes(target.previous, out, replaceRange, rules, info.Session)
 			if err != nil {
 				return result, fmt.Errorf("pull: %s: %w", code.Key(), err)
 			}
@@ -336,19 +495,11 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 			}
 		}
 		if replaceRange {
-			batch := storage.MinuteRange{
-				From: target.from, Before: target.through, Previous: target.previous,
-				PreviousCoverage: target.coverage, Rows: out,
+			var coverage *model.MinuteCoverage
+			if !bounded && target.historical && complete {
+				coverage = &model.MinuteCoverage{From: target.from}
 			}
-			if !bounded && target.historical && complete && (!insertOnly || len(target.previous) == 0) {
-				batch.Coverage = &model.MinuteCoverage{From: target.from}
-			}
-			if err := s.checkOpen(); err != nil {
-				return result, err
-			}
-			if err := rangeStore.ReplaceMinuteRange(code, target.year, batch); err != nil {
-				return result, fmt.Errorf("pull: %s %d 分钟写入: %w", code.Key(), target.year, err)
-			}
+			err = commit(target, out, coverage)
 		} else if target.historical && complete {
 			err = bars.SaveMinuteComplete(code, target.year, target.from, out)
 		} else {
@@ -358,10 +509,7 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 		if err != nil {
 			return result, err
 		}
-		result.countMinutes(target.previous, out, insertOnly)
-		if insertOnly {
-			continue
-		}
+		result.countMinutes(target.previous, out)
 		// 普通增量只统计实际覆盖的尾部。未返回的前缀仅参与快照核对。
 		if replaceRange && !wrap && !bounded {
 			for len(out) > 0 && out[0].Time < writeFrom {
@@ -370,12 +518,18 @@ func pullMinuteBatch(s *Service, code model.Code, now time.Time, plan minutePlan
 		}
 		result.Saved += len(out)
 	}
+	if scanEarlier && !bounded && len(ks) > 0 && oldest > 1 {
+		// 只缓存一次连续空区间，不为数据源出现前的每一年写一条空扫描。
+		if err := bars.SaveMinuteEmptyScan(code, oldest-1, "", now); err != nil {
+			return result, err
+		}
+	}
 	return result, nil
 }
 
 // 午休两侧可能在不同页。完整回补和随后到达的短页都不能使同一根分钟出现两次。
 // 只标记已确认的旧时间，保留用于并发校验的原始快照。
-func replacedMinuteKeys(local, native []*model.KlineMinute, keepDay map[string]bool, insertOnly bool,
+func replacedMinuteKeys(local, native []*model.KlineMinute, keepDay map[string]bool,
 	rules protocol.InstrumentRules, session protocol.TradingSession) (map[string]bool, error) {
 	fix := rules.KlineTimeFix(protocol.TypeKlineMinute)
 	if fix == nil {
@@ -393,7 +547,7 @@ func replacedMinuteKeys(local, native []*model.KlineMinute, keepDay map[string]b
 		return t
 	}
 	replaced := make(map[string]bool)
-	check := func(rows, other []*model.KlineMinute, keepClock bool) error {
+	check := func(rows, other []*model.KlineMinute) error {
 		for _, row := range rows {
 			if row.Source != "" || !strings.HasSuffix(row.Time, end) || keepDay[row.Time[:10]] {
 				continue
@@ -417,18 +571,14 @@ func replacedMinuteKeys(local, native []*model.KlineMinute, keepDay map[string]b
 				row.Volume != bar.Volume || row.Amount == nil || bar.Amount == nil || *row.Amount != *bar.Amount {
 				return fmt.Errorf("分钟时间冲突 %s 与 %s，无法确认同源", row.Time, key)
 			}
-			if keepClock {
-				replaced[key] = true
-			} else {
-				replaced[row.Time] = true
-			}
+			replaced[row.Time] = true
 		}
 		return nil
 	}
-	if err := check(local, native, insertOnly); err != nil {
+	if err := check(local, native); err != nil {
 		return nil, err
 	}
-	return replaced, check(native, local, false)
+	return replaced, check(native, local)
 }
 
 // 旧竞价和新首分钟可能包含同一批成交。缺少成对的新记录时不能推断应删除哪一根。
@@ -460,7 +610,7 @@ func checkAuctionOverlap(local, native []*model.KlineMinute, keepDay map[string]
 }
 
 // 仅补竞价或首分钟之一时，保留的另一根须与同批返回的量额相符。
-func checkAuctionPeer(old map[string]*model.KlineMinute, incoming []*model.KlineMinute, j int, insertOnly bool) error {
+func checkAuctionPeer(old map[string]*model.KlineMinute, incoming []*model.KlineMinute, j int) error {
 	k := incoming[j]
 	var peer *model.KlineMinute
 	var pos int
@@ -477,7 +627,7 @@ func checkAuctionPeer(old map[string]*model.KlineMinute, incoming []*model.Kline
 	default:
 		return nil
 	}
-	if peer == nil || !insertOnly && peer.Source == model.MinuteSourceTrade {
+	if peer == nil || peer.Source == model.MinuteSourceTrade {
 		return nil
 	}
 	if pos < 0 || pos >= len(incoming) || incoming[pos].Time != peer.Time ||
@@ -504,30 +654,8 @@ func sameAuctionAmount(a, b *model.KlineMinute, other *float64) bool {
 	return math.Abs(x) <= math.MaxFloat32 && math.Abs(y) <= math.MaxFloat32 && float32(x) == float32(y)
 }
 
-// missingMinutes 在补缺前排除已有键。拆分后的竞价不能与未拆的旧首分钟叠加。
-func missingMinutes(local, native []*model.KlineMinute, keepDay map[string]bool, auction bool) ([]*model.KlineMinute, error) {
-	old := make(map[string]*model.KlineMinute, len(local))
-	for _, k := range local {
-		old[k.Time] = k
-	}
-	var missing []*model.KlineMinute
-	for j, k := range native {
-		// 整日保留时没有待插入的分钟，无需核对该日竞价和首分钟。
-		if old[k.Time] != nil || keepDay[k.Time[:10]] {
-			continue
-		}
-		if auction {
-			if err := checkAuctionPeer(old, native, j, true); err != nil {
-				return nil, err
-			}
-		}
-		missing = append(missing, k)
-	}
-	return missing, nil
-}
-
 // mergeNativeMinutes 保留未返回的本地分钟。没有待复查的合成日时，历史年才可标记完成。
-func mergeNativeMinutes(local, native []*model.KlineMinute, keepPrefix, insertOnly bool,
+func mergeNativeMinutes(local, native []*model.KlineMinute, keepPrefix bool,
 	rules protocol.InstrumentRules, session protocol.TradingSession) ([]*model.KlineMinute, bool, error) {
 	if len(local) == 0 {
 		if rules.MinuteClockWraps() {
@@ -553,16 +681,11 @@ func mergeNativeMinutes(local, native []*model.KlineMinute, keepPrefix, insertOn
 			keepDay[row.Time[:10]] = true
 		}
 	}
-	replaced, err := replacedMinuteKeys(local, native, keepDay, insertOnly, rules, session)
+	replaced, err := replacedMinuteKeys(local, native, keepDay, rules, session)
 	if err != nil {
 		return nil, false, err
 	}
-	if insertOnly {
-		native, err = missingMinutes(local, native, keepDay, rules.SupportsAuction(session))
-		if err != nil {
-			return nil, false, err
-		}
-	} else if rules.SupportsAuction(session) {
+	if rules.SupportsAuction(session) {
 		if err := checkAuctionOverlap(local, native, keepDay); err != nil {
 			return nil, false, err
 		}
@@ -578,12 +701,12 @@ func mergeNativeMinutes(local, native []*model.KlineMinute, keepPrefix, insertOn
 			writeFrom = row.Time
 		}
 	}
-	if len(out) == 0 && !insertOnly {
+	if len(out) == 0 {
 		return nil, false, nil
 	}
 	for _, row := range local {
 		// 快照替换从读取起点开始，普通删尾写入只从首根原生分钟开始。
-		if !insertOnly && (replaced[row.Time] || (!keepPrefix && row.Time < writeFrom) || (incoming[row.Time] && !keepDay[row.Time[:10]])) {
+		if replaced[row.Time] || (!keepPrefix && row.Time < writeFrom) || (incoming[row.Time] && !keepDay[row.Time[:10]]) {
 			continue
 		}
 		out = append(out, row)

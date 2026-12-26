@@ -11,14 +11,6 @@ import (
 	"github.com/injoyai/tdx/v2/protocol"
 )
 
-// WriteMode 控制内置同步任务如何处理已有的时间键。
-type WriteMode uint8
-
-const (
-	Merge      WriteMode = iota // 合并实际返回的记录，允许更正
-	InsertOnly                  // 只补缺失时间键，保留已有行的全部字段
-)
-
 // Config 拉取配置，通过代码参数传入（本库作为第三方引用，配置不落文件）。
 type Config struct {
 	Store  storage.BarStore // 自定义存储；由调用方关闭。行情同步必须显式提供
@@ -26,13 +18,11 @@ type Config struct {
 	Day    bool             // 是否拉日线（均未选时默认拉两种，指定 EndAt 时默认只拉分钟）
 	Minute bool             // 是否拉1分钟线（默认 true）
 
-	WriteMode WriteMode // 增量与区间回补共用，默认 Merge
-
 	// MinuteSteps 按路由、品类依次处理分钟，默认保留原生记录。
 	MinuteSteps map[protocol.MarketID][]MinuteStep `json:"-"`
 
 	Goroutines int    // 并发数，默认 8
-	StartAt    string // 起始日期 YYYYMMDD，首次全量的最早日期；空 = 只拉最近两年
+	StartAt    string // 起始日期 YYYYMMDD，空表示不限制历史年限
 	EndAt      string // 回补截止日 YYYYMMDD（包含）；空时按原增量模式更新
 	Retry      int    // 每个代码的日线/分钟线各自最大尝试次数，默认 3
 
