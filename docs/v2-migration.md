@@ -1,6 +1,6 @@
 # 从 tdx SDK 迁移到 tdx-pull
 
-模块路径为 `github.com/injoyai/tdx-pull`，根包名为 `pull`。按[本地安装与联调](../README.md#本地安装与联调)安装 `v0.2.0`，或通过 Go 工作区联调本地源码。
+模块路径为 `github.com/injoyai/tdx-pull`，根包名为 `pull`。按[本地安装与联调](../README.md#本地安装与联调)安装 `v0.3.0`，或通过 Go 工作区联调本地源码。
 
 ## 从 v0.2.0 升级
 
@@ -9,7 +9,7 @@
 - 基本面沿用元数据流程。调用 `Service.FetchFinance(ctx, codes)` 后用 `ReplaceFinance` 保存最新快照，通过 `LoadFinance` 回读。内置后端初始化时创建 `finance` 表。历史财报不在此流程内。
 - [历史财报和每日估值](../README.md#历史财报和每日估值) 单独调用 `Service.SyncFinanceHistory`。内置后端自动创建 `finance_report` 和 `finance_day`，自定义后端启用此功能时实现 `storage.FinanceStore`。历史记录从财务包建立，最新快照不参与回填。
 - 使用支持历史基本面的存储时，缺少行情市场、区间写入接口或自定义行情单元不支持回补等错误由 `Update` 系列方法返回。财务回补可独立使用 `ListCodes`。已有市值却缺少估值的日期可指定区间重新同步财务数据。
-- 当前源码依赖 tdx v2.5.0。自行实现 `tdx.StClient` 的调用方需按 SDK 调整 F10 接口，使用 `GetF10Category`、`GetF10`。内置存储通过可选的 `storage.MinuteYearStore` 查找最早有分钟数据的年份，已有 `BarStore` 实现无需增加方法。
+- v0.3.0 依赖 tdx v2.5.0。自行实现 `tdx.StClient` 的调用方需按 SDK 调整 F10 接口，使用 `GetF10Category`、`GetF10`。内置存储通过可选的 `storage.MinuteYearStore` 查找最早有分钟数据的年份，已有 `BarStore` 实现无需增加方法。
 - 已移除 `Config.WriteMode`、`pull.WriteMode`、`pull.Merge` 和 `pull.InsertOnly`。原先显式选择 `Merge` 的调用方删除该配置即可。依赖 `InsertOnly` 的调用方升级前须确认允许更新已有记录，尤其是指定区间回补。新版本不提供仅插入缺失时间点的选项。
 - 分笔补线写库失败后与原生分钟一样停止写入后续年份。下次增量同步会检查已部分写入的历史年份，旧空扫描不会阻止恢复。
 - 不填 `StartAt` 时，`Service.Start()` 返回零值。增量和只指定 `EndAt` 的回补均不限制年限。若要保持最近两年的范围，请显式指定起始日期。自定义 `Unit` 应按不限范围处理零值，避免从公元 1 年逐年遍历。
